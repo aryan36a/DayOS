@@ -1087,7 +1087,7 @@ export function CollegePage({
 
                         <div className="flex items-center justify-between gap-1 font-mono text-[9px] text-zinc-500">
                           <span className="truncate">
-                            {slot.room || `${slot.start_time}–${slot.end_time}`}
+                            {`${slot.start_time}–${slot.end_time}${slot.room ? ` · ${slot.room}` : ''}`}
                           </span>
                           <button
                             onClick={() => handleDeleteSlot(slot.id)}

@@ -569,6 +569,20 @@ app.post('/api/timetable/import', async (req, res) => {
       tx
     );
 
+    const existingSlots = replaceExisting
+      ? []
+      : await queryAll(
+          'SELECT subject_id, day_of_week, start_time, end_time FROM timetable_slots WHERE semester_id = ?',
+          [semId],
+          tx
+        );
+
+    const slotKey = (subjectId, dow, startTime, endTime) =>
+      `${subjectId}|${dow}|${String(startTime).trim()}|${String(endTime).trim()}`;
+    const seenSlots = new Set(
+      existingSlots.map((s) => slotKey(s.subject_id, s.day_of_week, s.start_time, s.end_time))
+    );
+
     const findSubject = (code, name) => {
       const cleanCode = String(code || '').trim().toLowerCase();
       const cleanName = String(name || '').trim().toLowerCase();
@@ -581,6 +595,7 @@ app.post('/api/timetable/import', async (req, res) => {
 
     let createdSubjects = 0;
     let createdSlots = 0;
+    let skippedDuplicates = 0;
 
     for (const item of items) {
       const name = String(item.name || item.subject || '').trim();
@@ -611,7 +626,16 @@ app.post('/api/timetable/import', async (req, res) => {
       }
 
       const dow = Number(item.dayOfWeek);
-      if (Number.isFinite(dow) && dow >= 0 && dow <= 6 && item.startTime && item.endTime) {
+      const startTime = String(item.startTime || '').trim();
+      const endTime = String(item.endTime || '').trim();
+      if (Number.isFinite(dow) && dow >= 0 && dow <= 6 && startTime && endTime) {
+        const key = slotKey(sub.id, dow, startTime, endTime);
+        if (seenSlots.has(key)) {
+          skippedDuplicates++;
+          continue;
+        }
+        seenSlots.add(key);
+
         await runSql(
           `INSERT INTO timetable_slots (semester_id, subject_id, day_of_week, start_time, end_time, slot_type, room)
            VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -619,8 +643,8 @@ app.post('/api/timetable/import', async (req, res) => {
             semId,
             sub.id,
             dow,
-            String(item.startTime).trim(),
-            String(item.endTime).trim(),
+            startTime,
+            endTime,
             String(item.slotType || 'Lecture').trim(),
             String(item.room || '').trim(),
           ],
@@ -630,7 +654,7 @@ app.post('/api/timetable/import', async (req, res) => {
       }
     }
 
-    return { ok: true, createdSubjects, createdSlots };
+    return { ok: true, createdSubjects, createdSlots, skippedDuplicates };
   });
 
   res.json(result);
