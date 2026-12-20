@@ -1,4 +1,3 @@
-import { DatabaseSync } from 'node:sqlite';
 import { createClient } from '@libsql/client';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,6 +18,7 @@ if (isTurso) {
     ...(tursoAuthToken ? { authToken: tursoAuthToken } : {}),
   });
 } else {
+  const { DatabaseSync } = await import('node:sqlite');
   const dataDir = process.env.DATA_DIR
     ? path.resolve(process.env.DATA_DIR)
     : path.resolve(process.cwd(), 'data');
