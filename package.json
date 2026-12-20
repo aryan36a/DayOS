@@ -7,10 +7,10 @@
     "node": ">=22.13.0"
   },
   "scripts": {
-    "dev": "concurrently -k -n api,web -c cyan,magenta \"node --watch server/index.mjs\" \"vite\"",
+    "dev": "concurrently -k -n api,web -c cyan,magenta \"node --env-file-if-exists=.env --watch server/index.mjs\" \"vite\"",
     "build": "vite build",
-    "start": "node server/index.mjs",
-    "migrate:turso": "node scripts/push-to-turso.mjs",
+    "start": "node --env-file-if-exists=.env server/index.mjs",
+    "migrate:turso": "node --env-file-if-exists=.env scripts/push-to-turso.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
