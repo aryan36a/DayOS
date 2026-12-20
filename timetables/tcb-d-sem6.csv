@@ -1,0 +1,28 @@
+Day,Start,End,Code,Subject,Type,Room,Instructor
+Monday,08:15,10:15,MLL,Machine Learning Lab,Lab,210,Prof. Shital Wadaganve
+Monday,10:30,11:30,DS,Distributed System,Lecture,312(PPCRC),Prof. Rohini Pitake
+Monday,11:30,12:30,ML,Machine Learning,Lecture,312(PPCRC),Dr. Mahadevi Namose
+Monday,12:30,13:30,SEM,Software Engineering and Modelling,Lecture,312(PPCRC),Prof. Trupti Sonkusare
+Monday,14:15,16:15,MLL,Machine Learning Lab,Lab,209A,Dr. Mahadevi Namose
+Tuesday,08:15,10:15,STM,Solar Technology and Maintenance,Lab,307(A),Prof. Roma Paliwal
+Tuesday,10:30,11:30,SEM,Software Engineering and Modelling,Lecture,312(PPCRC),Prof. Trupti Sonkusare
+Tuesday,11:30,12:30,GC,Green Computing,Lecture,312(PPCRC),Prof. Karan Khedkar
+Tuesday,12:30,13:30,ML,Machine Learning,Lecture,312(PPCRC),Dr. Mahadevi Namose
+Tuesday,14:15,15:15,DS,Distributed System,Lecture,312(PPCRC),Prof. Rohini Pitake
+Tuesday,15:15,16:15,MENTOR,Mentor Meeting,Tutorial,312(PPCRC),Prof. Poonam Deokar
+Wednesday,08:15,10:15,EL,Elective III Lab: Data Visualization and Analytics,Lab,307B,Prof. Rohini Pitake
+Wednesday,10:30,11:30,ML,Machine Learning,Lecture,312(PPCRC),Dr. Mahadevi Namose
+Wednesday,11:30,12:30,DS,Distributed System,Lecture,312(PPCRC),Prof. Rohini Pitake
+Wednesday,12:30,13:30,DVA,Data Visualization and Analytics,Lecture,312(PPCRC),Prof. Vrushali Dharmale
+Wednesday,14:15,16:15,EL,Elective III Lab: Data Visualization and Analytics,Lab,204,Prof. Vrushali Dharmale
+Thursday,08:15,10:15,GCL,Green Computing Lab,Lab,210,Prof. Karan Khedkar
+Thursday,10:30,11:30,DVA,Data Visualization and Analytics,Lecture,312(PPCRC),Prof. Vrushali Dharmale
+Thursday,11:30,12:30,ML,Machine Learning,Lecture,312(PPCRC),Dr. Mahadevi Namose
+Thursday,12:30,13:30,SEM,Software Engineering and Modelling,Lecture,312(PPCRC),Prof. Trupti Sonkusare
+Thursday,14:15,15:15,DVA,Data Visualization and Analytics,Lecture,312(PPCRC),Prof. Vrushali Dharmale
+Thursday,15:15,16:15,GC,Green Computing,Lecture,312(PPCRC),Prof. Karan Khedkar
+Friday,09:15,10:15,ML,Machine Learning,Lecture,312(PPCRC),Dr. Mahadevi Namose
+Friday,10:30,11:30,DVA,Data Visualization and Analytics,Lecture,312(PPCRC),Prof. Vrushali Dharmale
+Friday,11:30,12:30,SEM,Software Engineering and Modelling,Lecture,312(PPCRC),Prof. Trupti Sonkusare
+Friday,12:30,13:30,GC,Green Computing,Lecture,312(PPCRC),Prof. Karan Khedkar
+Friday,14:15,16:15,SEML,Software Engineering and Modelling Lab,Lab,211,Prof. Trupti Sonkusare
