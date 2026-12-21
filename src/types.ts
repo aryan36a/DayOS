@@ -1,6 +1,7 @@
 export type PageKey =
   | 'overview'
   | 'college'
+  | 'assignments'
   | 'exams'
   | 'sleep'
   | 'todos'
@@ -268,4 +269,70 @@ export interface TransactionsResponse {
     byCategory: Record<string, number>;
     byDay: Record<string, number>;
   };
+}
+
+export type AssignmentStatus = 'pending' | 'in_progress' | 'submitted' | 'graded';
+export type AssignmentPriority = 'urgent' | 'high' | 'medium' | 'low';
+export type SubjectFileKind = 'brief' | 'submission' | 'resource' | 'notes';
+
+export interface SubjectFile {
+  id: number;
+  semester_id: number;
+  subject_id: number;
+  assignment_id: number | null;
+  folder_path: string;
+  original_name: string;
+  stored_path: string;
+  mime_type: string;
+  size_bytes: number;
+  kind: SubjectFileKind;
+  notes: string;
+  created_at: string;
+  subject_name?: string;
+  subject_code?: string;
+  subject_color?: string;
+  assignment_title?: string | null;
+}
+
+export interface SubjectFolder {
+  id: number;
+  semester_id: number;
+  subject_id: number;
+  folder_path: string;
+  created_at: string;
+  subject_name?: string;
+  subject_code?: string;
+  subject_color?: string;
+}
+
+export interface Assignment {
+  id: number;
+  semester_id: number;
+  subject_id: number;
+  title: string;
+  description: string;
+  assignment_type: string;
+  status: AssignmentStatus;
+  priority: AssignmentPriority;
+  due_date: string;
+  due_time: string;
+  max_marks: number | null;
+  obtained_marks: number | null;
+  submission_url: string;
+  submitted_at: string;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+  subject_name: string;
+  subject_code: string;
+  subject_color: string;
+  files: SubjectFile[];
+  fileCount: number;
+}
+
+export interface SubjectFilesResponse {
+  storageMode?: 's3' | 'turso' | 'local';
+  rootPath: string;
+  files: SubjectFile[];
+  folders: SubjectFolder[];
 }

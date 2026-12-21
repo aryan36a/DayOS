@@ -8,6 +8,14 @@ const tursoAuthToken = process.env.TURSO_AUTH_TOKEN?.trim();
 
 export const isTurso = Boolean(tursoUrl);
 
+const dataDir = process.env.DATA_DIR
+  ? path.resolve(process.env.DATA_DIR)
+  : path.resolve(process.cwd(), 'data');
+export const FILES_ROOT = process.env.FILES_DIR
+  ? path.resolve(process.env.FILES_DIR)
+  : path.join(dataDir, 'files');
+fs.mkdirSync(FILES_ROOT, { recursive: true });
+
 let localDb = null;
 let tursoClient = null;
 export let DB_PATH = null;
@@ -19,9 +27,6 @@ if (isTurso) {
   });
 } else {
   const { DatabaseSync } = await import('node:sqlite');
-  const dataDir = process.env.DATA_DIR
-    ? path.resolve(process.env.DATA_DIR)
-    : path.resolve(process.cwd(), 'data');
   fs.mkdirSync(dataDir, { recursive: true });
   DB_PATH = path.join(dataDir, 'tracker.db');
   localDb = new DatabaseSync(DB_PATH);
@@ -308,6 +313,70 @@ export async function initSchema() {
 
     CREATE INDEX IF NOT EXISTS idx_sleep_wake_date
       ON sleep_logs(wake_date);
+
+    CREATE TABLE IF NOT EXISTS assignments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      semester_id INTEGER NOT NULL REFERENCES semesters(id) ON DELETE CASCADE,
+      subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      assignment_type TEXT NOT NULL DEFAULT 'Assignment',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'in_progress', 'submitted', 'graded')),
+      priority TEXT NOT NULL DEFAULT 'medium' CHECK(priority IN ('urgent', 'high', 'medium', 'low')),
+      due_date TEXT DEFAULT '',
+      due_time TEXT DEFAULT '',
+      max_marks REAL,
+      obtained_marks REAL,
+      submission_url TEXT DEFAULT '',
+      submitted_at TEXT DEFAULT '',
+      notes TEXT DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_assignments_sem_sub
+      ON assignments(semester_id, subject_id);
+
+    CREATE TABLE IF NOT EXISTS subject_folders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      semester_id INTEGER NOT NULL REFERENCES semesters(id) ON DELETE CASCADE,
+      subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+      folder_path TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      UNIQUE(semester_id, subject_id, folder_path)
+    );
+
+    CREATE TABLE IF NOT EXISTS subject_files (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      semester_id INTEGER NOT NULL REFERENCES semesters(id) ON DELETE CASCADE,
+      subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+      assignment_id INTEGER REFERENCES assignments(id) ON DELETE SET NULL,
+      folder_path TEXT NOT NULL DEFAULT '',
+      original_name TEXT NOT NULL,
+      stored_path TEXT NOT NULL,
+      mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      kind TEXT NOT NULL DEFAULT 'resource',
+      notes TEXT DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_subject_files_sem_sub
+      ON subject_files(semester_id, subject_id);
+
+    CREATE INDEX IF NOT EXISTS idx_subject_files_assignment
+      ON subject_files(assignment_id);
+
+    CREATE TABLE IF NOT EXISTS subject_file_chunks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      file_id INTEGER NOT NULL REFERENCES subject_files(id) ON DELETE CASCADE,
+      chunk_index INTEGER NOT NULL,
+      data BLOB NOT NULL,
+      UNIQUE(file_id, chunk_index)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_subject_file_chunks_file
+      ON subject_file_chunks(file_id, chunk_index);
   `);
 
   await migrateAttendanceLogs();

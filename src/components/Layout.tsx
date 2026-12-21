@@ -2,6 +2,7 @@ import React from 'react';
 import {
   LayoutDashboard,
   GraduationCap,
+  FolderOpen,
   FileCheck2,
   Moon,
   CheckSquare,
@@ -30,6 +31,7 @@ interface LayoutProps {
 const NAV_ITEMS: { key: PageKey; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { key: 'overview', label: 'Today', icon: LayoutDashboard },
   { key: 'college', label: 'Classes', icon: GraduationCap },
+  { key: 'assignments', label: 'Assignments', icon: FolderOpen },
   { key: 'exams', label: 'Exams & Marks', icon: FileCheck2 },
   { key: 'sleep', label: 'Sleep', icon: Moon },
   { key: 'todos', label: 'To-Do', icon: CheckSquare },

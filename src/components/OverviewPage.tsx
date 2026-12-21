@@ -14,12 +14,15 @@ import {
   CheckSquare,
   Moon,
   Sun,
+  FolderOpen,
+  Paperclip,
 } from 'lucide-react';
 import { api, currentMonthISO, formatINR, formatTime12, todayISO } from '../lib/api';
 import { ProgressRing } from './ProgressRing';
 import { MissedReasonModal } from './MissedReasonModal';
 import type {
   AppSettings,
+  Assignment,
   DailyScheduleItem,
   Goal,
   Habit,
@@ -58,6 +61,7 @@ export function OverviewPage({
   const [todos, setTodos] = useState<TodoItem[]>([]);
   const [habits, setHabits] = useState<Habit[]>([]);
   const [goals, setGoals] = useState<Goal[]>([]);
+  const [assignments, setAssignments] = useState<Assignment[]>([]);
   const [sleepData, setSleepData] = useState<SleepSummaryResponse | null>(null);
   const [txData, setTxData] = useState<TransactionsResponse>({
     transactions: [],
@@ -70,7 +74,7 @@ export function OverviewPage({
   const [missedTarget, setMissedTarget] = useState<DailyScheduleItem | null>(null);
 
   const load = useCallback(async () => {
-    const [d, s, t, h, g, tx, sl] = await Promise.all([
+    const [d, s, t, h, g, tx, sl, asg] = await Promise.all([
       api.get<{ items: DailyScheduleItem[] }>(
         `/api/attendance?semesterId=${semesterId}&date=${today}`
       ),
@@ -80,6 +84,7 @@ export function OverviewPage({
       api.get<Goal[]>('/api/goals'),
       api.get<TransactionsResponse>(`/api/transactions?month=${month}`),
       api.get<SleepSummaryResponse>(`/api/sleep?semesterId=${semesterId}`),
+      api.get<Assignment[]>(`/api/assignments?semesterId=${semesterId}`),
     ]);
     setDaily(d.items);
     setSubjects(s);
@@ -88,6 +93,7 @@ export function OverviewPage({
     setGoals(g);
     setTxData(tx);
     setSleepData(sl);
+    setAssignments(asg);
   }, [semesterId, today, month]);
 
   useEffect(() => {
@@ -178,6 +184,9 @@ export function OverviewPage({
   const lowSubjects = subjects.filter((s) => s.stats.conducted > 0 && s.stats.percentage < s.target_pct);
 
   const openTodos = todos.filter((t) => !t.completed).slice(0, 5);
+  const openAssignments = assignments
+    .filter((a) => a.status === 'pending' || a.status === 'in_progress')
+    .slice(0, 4);
   const spotlightGoals = goals.filter((g) => g.status !== 'completed').slice(0, 3);
   const sym = settings.currencySymbol || '₹';
   const spent = txData.summary.totalExpense;
@@ -428,6 +437,64 @@ export function OverviewPage({
               </div>
             </section>
           )}
+
+          {/* Upcoming Assignments */}
+          <section className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4">
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                <FolderOpen className="h-3.5 w-3.5" />
+                Open Assignments
+              </h2>
+              <button
+                onClick={() => onNavigate('assignments')}
+                className="inline-flex items-center gap-1 text-xs font-medium text-zinc-300 hover:text-white"
+              >
+                Tracker & Files <ArrowRight className="h-3 w-3" />
+              </button>
+            </div>
+            {openAssignments.length === 0 ? (
+              <p className="text-xs text-zinc-500">
+                No pending assignments. Upload assignments & subject docs in the Assignments tab.
+              </p>
+            ) : (
+              <div className="space-y-1.5">
+                {openAssignments.map((a) => {
+                  const isOverdue = Boolean(a.due_date) && a.due_date < today;
+                  return (
+                    <button
+                      key={a.id}
+                      onClick={() => onNavigate('assignments')}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-[#111115] px-3 py-2 text-left text-xs transition hover:border-white/15"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: a.subject_color }}
+                        />
+                        <span className="font-mono text-[10px] text-zinc-400">
+                          {a.subject_code || a.subject_name}
+                        </span>
+                        <span className="truncate font-medium text-zinc-200">{a.title}</span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2 font-mono text-[10px]">
+                        {a.fileCount > 0 && (
+                          <span className="inline-flex items-center gap-0.5 text-zinc-400">
+                            <Paperclip className="h-2.5 w-2.5" />
+                            {a.fileCount}
+                          </span>
+                        )}
+                        {a.due_date && (
+                          <span className={isOverdue ? 'text-rose-400' : 'text-zinc-500'}>
+                            {a.due_date}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </section>
 
           {/* Goal Spotlight */}
           <section className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4">

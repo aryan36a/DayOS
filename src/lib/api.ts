@@ -36,7 +36,34 @@ export const api = {
   patch: <T>(url: string, body?: unknown) =>
     request<T>(url, { method: 'PATCH', body: JSON.stringify(body ?? {}) }),
   del: <T>(url: string) => request<T>(url, { method: 'DELETE' }),
+  upload: async <T>(url: string, formData: FormData): Promise<T> => {
+    const res = await fetch(url, {
+      method: 'POST',
+      credentials: 'include',
+      body: formData,
+    });
+    const text = await res.text();
+    let data: unknown = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      data = { error: text };
+    }
+    if (!res.ok) {
+      const msg = (data as { error?: string })?.error || `Upload failed (${res.status})`;
+      throw new ApiError(msg, res.status);
+    }
+    return data as T;
+  },
 };
+
+export function formatBytes(bytes: number): string {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
 
 export function todayISO(): string {
   const d = new Date();

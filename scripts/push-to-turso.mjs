@@ -37,6 +37,10 @@ const tables = [
   'transactions',
   'exams',
   'sleep_logs',
+  'assignments',
+  'subject_folders',
+  'subject_files',
+  'subject_file_chunks',
 ];
 
 await withTransaction(async (tx) => {

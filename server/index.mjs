@@ -1,10 +1,12 @@
 import express from 'express';
 import cookieParser from 'cookie-parser';
+import multer from 'multer';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
   isTurso,
+  FILES_ROOT,
   initSchema,
   queryAll,
   queryGet,
@@ -27,13 +29,14 @@ import {
   requireAuth,
 } from './auth.mjs';
 import { computeAttendanceStats, recalcGoalProgress } from './stats.mjs';
+import { isS3Configured, s3PutObject, s3GetObject, s3DeleteObject } from './s3.mjs';
 
 await initSchema();
 
 const app = express();
 const PORT = Number(process.env.PORT || 3001);
 
-app.use(express.json({ limit: '5mb' }));
+app.use(express.json({ limit: '50mb' }));
 app.use(cookieParser());
 
 // Health check for deployment platforms & uptime pings
@@ -1896,6 +1899,705 @@ app.post('/api/sleep/regenerate-token', async (_req, res) => {
   res.json({ webhookToken: nextToken });
 });
 
+// ---------------- ASSIGNMENTS & SUBJECT-WISE FILESYSTEM ----------------
+const CHUNK_SIZE_BYTES = 512 * 1024; // 512 KB chunks for Turso/SQLite blob persistence
+
+const uploadMiddleware = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: 25 * 1024 * 1024, // 25 MB per file
+    files: 20,
+  },
+});
+
+const VALID_ASSIGNMENT_STATUSES = ['pending', 'in_progress', 'submitted', 'graded'];
+const VALID_ASSIGNMENT_PRIORITIES = ['urgent', 'high', 'medium', 'low'];
+const VALID_FILE_KINDS = ['brief', 'submission', 'resource', 'notes'];
+
+function sanitizeSegment(raw, fallback = 'item') {
+  const cleaned = String(raw || '')
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')
+    .replace(/\.+/g, (m) => (m.length > 1 ? '.' : m))
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^[.\s]+|[.\s]+$/g, '');
+  if (!cleaned || cleaned === '.' || cleaned === '..') return fallback;
+  return cleaned.slice(0, 120);
+}
+
+function sanitizeFileName(raw) {
+  const base = path.basename(String(raw || 'file'));
+  const ext = path.extname(base).replace(/[<>:"/\\|?*\x00-\x1f]/g, '').slice(0, 20);
+  const stem = sanitizeSegment(path.basename(base, path.extname(base)), 'file');
+  return `${stem}${ext}`;
+}
+
+function normalizeFolderPath(raw) {
+  if (!raw) return '';
+  const segments = String(raw)
+    .split(/[/\\]+/)
+    .map((s) => s.trim())
+    .filter((s) => s && s !== '.' && s !== '..')
+    .map((s) => sanitizeSegment(s, 'folder'));
+  return segments.join('/');
+}
+
+function subjectFolderSegment(subject) {
+  const label = subject?.code
+    ? `${subject.code} - ${subject.name}`
+    : subject?.name || `Subject ${subject?.id || ''}`;
+  return sanitizeSegment(label, `subject-${subject?.id || 'unknown'}`);
+}
+
+function resolveSafeFilePath(relPath) {
+  const rootResolved = path.resolve(FILES_ROOT);
+  const target = path.resolve(rootResolved, relPath);
+  if (target !== rootResolved && !target.startsWith(rootResolved + path.sep)) {
+    throw new Error('Invalid file path');
+  }
+  return target;
+}
+
+async function ensureSubjectFoldersInDb(semesterId, subjectId, folderPath, tx = null) {
+  const normalized = normalizeFolderPath(folderPath);
+  if (!normalized) return '';
+  const parts = normalized.split('/');
+  const now = new Date().toISOString();
+  let acc = '';
+  for (const part of parts) {
+    acc = acc ? `${acc}/${part}` : part;
+    await runSql(
+      `INSERT OR IGNORE INTO subject_folders (semester_id, subject_id, folder_path, created_at)
+       VALUES (?, ?, ?, ?)`,
+      [semesterId, subjectId, acc, now],
+      tx
+    );
+  }
+  return normalized;
+}
+
+function getAssignmentFolderDir(semesterId, subject, folderPath) {
+  const parts = [
+    `sem-${semesterId}`,
+    subjectFolderSegment(subject),
+    ...(folderPath ? folderPath.split('/') : []),
+  ];
+  return parts.join('/');
+}
+
+async function fetchAssignmentById(id) {
+  const row = await queryGet(
+    `SELECT a.*, s.name as subject_name, s.code as subject_code, s.color as subject_color
+     FROM assignments a
+     JOIN subjects s ON s.id = a.subject_id
+     WHERE a.id = ?`,
+    [id]
+  );
+  if (!row) return null;
+  const files = await queryAll(
+    `SELECT * FROM subject_files WHERE assignment_id = ? ORDER BY created_at DESC, id DESC`,
+    [id]
+  );
+  return { ...row, files, fileCount: files.length };
+}
+
+app.get('/api/assignments', async (req, res) => {
+  const semesterId = Number(req.query.semesterId || (await getSetting('active_semester', '6')));
+  const subjectId = req.query.subjectId ? Number(req.query.subjectId) : null;
+
+  let query = `
+    SELECT a.*, s.name as subject_name, s.code as subject_code, s.color as subject_color
+    FROM assignments a
+    JOIN subjects s ON s.id = a.subject_id
+    WHERE a.semester_id = ?
+  `;
+  const params = [semesterId];
+  if (subjectId) {
+    query += ' AND a.subject_id = ?';
+    params.push(subjectId);
+  }
+  query += `
+    ORDER BY
+      CASE a.status WHEN 'in_progress' THEN 0 WHEN 'pending' THEN 1 WHEN 'submitted' THEN 2 ELSE 3 END ASC,
+      CASE WHEN a.due_date = '' THEN '9999-99-99' ELSE a.due_date END ASC,
+      a.id DESC
+  `;
+
+  const [rows, files] = await Promise.all([
+    queryAll(query, params),
+    queryAll(
+      `SELECT * FROM subject_files WHERE semester_id = ? AND assignment_id IS NOT NULL ORDER BY created_at DESC, id DESC`,
+      [semesterId]
+    ),
+  ]);
+
+  const fileMap = new Map();
+  for (const f of files) {
+    if (!fileMap.has(f.assignment_id)) fileMap.set(f.assignment_id, []);
+    fileMap.get(f.assignment_id).push(f);
+  }
+
+  res.json(
+    rows.map((r) => {
+      const attached = fileMap.get(r.id) || [];
+      return { ...r, files: attached, fileCount: attached.length };
+    })
+  );
+});
+
+app.post('/api/assignments', async (req, res) => {
+  const {
+    semesterId,
+    subjectId,
+    title,
+    description = '',
+    assignmentType = 'Assignment',
+    status = 'pending',
+    priority = 'medium',
+    dueDate = '',
+    dueTime = '',
+    maxMarks = null,
+    obtainedMarks = null,
+    submissionUrl = '',
+    notes = '',
+    createFolder = true,
+  } = req.body || {};
+
+  const semId = Number(semesterId || (await getSetting('active_semester', '6')));
+  if (!subjectId || !title || !String(title).trim()) {
+    return res.status(400).json({ error: 'subjectId and title are required' });
+  }
+
+  const subject = await queryGet('SELECT * FROM subjects WHERE id = ?', [Number(subjectId)]);
+  if (!subject) return res.status(404).json({ error: 'Subject not found' });
+
+  const cleanStatus = VALID_ASSIGNMENT_STATUSES.includes(status) ? status : 'pending';
+  const cleanPriority = VALID_ASSIGNMENT_PRIORITIES.includes(priority) ? priority : 'medium';
+  const now = new Date().toISOString();
+  const submittedAt = cleanStatus === 'submitted' || cleanStatus === 'graded' ? now : '';
+
+  const info = await runSql(
+    `INSERT INTO assignments
+     (semester_id, subject_id, title, description, assignment_type, status, priority, due_date, due_time,
+      max_marks, obtained_marks, submission_url, submitted_at, notes, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      semId,
+      Number(subjectId),
+      String(title).trim(),
+      String(description || '').trim(),
+      String(assignmentType || 'Assignment').trim(),
+      cleanStatus,
+      cleanPriority,
+      String(dueDate || '').trim(),
+      String(dueTime || '').trim(),
+      maxMarks === '' || maxMarks === null || maxMarks === undefined ? null : Number(maxMarks),
+      obtainedMarks === '' || obtainedMarks === null || obtainedMarks === undefined ? null : Number(obtainedMarks),
+      String(submissionUrl || '').trim(),
+      submittedAt,
+      String(notes || '').trim(),
+      now,
+      now,
+    ]
+  );
+
+  if (createFolder) {
+    const folderPath = normalizeFolderPath(`Assignments/${sanitizeSegment(title, 'Assignment')}`);
+    await ensureSubjectFoldersInDb(semId, Number(subjectId), folderPath);
+    const absDir = resolveSafeFilePath(getAssignmentFolderDir(semId, subject, folderPath));
+    fs.mkdirSync(absDir, { recursive: true });
+  }
+
+  res.status(201).json(await fetchAssignmentById(info.lastInsertRowid));
+});
+
+app.patch('/api/assignments/:id', async (req, res) => {
+  const id = Number(req.params.id);
+  const existing = await queryGet('SELECT * FROM assignments WHERE id = ?', [id]);
+  if (!existing) return res.status(404).json({ error: 'Assignment not found' });
+
+  const {
+    subjectId,
+    title,
+    description,
+    assignmentType,
+    status,
+    priority,
+    dueDate,
+    dueTime,
+    maxMarks,
+    obtainedMarks,
+    submissionUrl,
+    notes,
+  } = req.body || {};
+
+  const nextStatus =
+    status !== undefined && VALID_ASSIGNMENT_STATUSES.includes(status) ? status : existing.status;
+  const nextPriority =
+    priority !== undefined && VALID_ASSIGNMENT_PRIORITIES.includes(priority)
+      ? priority
+      : existing.priority;
+
+  const now = new Date().toISOString();
+  let nextSubmittedAt = existing.submitted_at;
+  if ((nextStatus === 'submitted' || nextStatus === 'graded') && !existing.submitted_at) {
+    nextSubmittedAt = now;
+  } else if (nextStatus === 'pending' || nextStatus === 'in_progress') {
+    nextSubmittedAt = '';
+  }
+
+  await runSql(
+    `UPDATE assignments
+     SET subject_id = ?, title = ?, description = ?, assignment_type = ?, status = ?, priority = ?,
+         due_date = ?, due_time = ?, max_marks = ?, obtained_marks = ?, submission_url = ?,
+         submitted_at = ?, notes = ?, updated_at = ?
+     WHERE id = ?`,
+    [
+      subjectId !== undefined ? Number(subjectId) : existing.subject_id,
+      title !== undefined ? String(title).trim() || existing.title : existing.title,
+      description !== undefined ? String(description) : existing.description,
+      assignmentType !== undefined ? String(assignmentType) : existing.assignment_type,
+      nextStatus,
+      nextPriority,
+      dueDate !== undefined ? String(dueDate) : existing.due_date,
+      dueTime !== undefined ? String(dueTime) : existing.due_time,
+      maxMarks === '' || maxMarks === null
+        ? null
+        : maxMarks !== undefined
+        ? Number(maxMarks)
+        : existing.max_marks,
+      obtainedMarks === '' || obtainedMarks === null
+        ? null
+        : obtainedMarks !== undefined
+        ? Number(obtainedMarks)
+        : existing.obtained_marks,
+      submissionUrl !== undefined ? String(submissionUrl) : existing.submission_url,
+      nextSubmittedAt,
+      notes !== undefined ? String(notes) : existing.notes,
+      now,
+      id,
+    ]
+  );
+
+  res.json(await fetchAssignmentById(id));
+});
+
+app.delete('/api/assignments/:id', async (req, res) => {
+  const id = Number(req.params.id);
+  const existing = await queryGet('SELECT * FROM assignments WHERE id = ?', [id]);
+  if (!existing) return res.status(404).json({ error: 'Assignment not found' });
+
+  const deleteFiles = req.query.deleteFiles === 'true';
+  if (deleteFiles) {
+    const attached = await queryAll('SELECT * FROM subject_files WHERE assignment_id = ?', [id]);
+    for (const f of attached) {
+      try {
+        const abs = resolveSafeFilePath(f.stored_path);
+        if (fs.existsSync(abs)) fs.unlinkSync(abs);
+      } catch {}
+      if (isS3Configured()) {
+        try {
+          await s3DeleteObject(f.stored_path);
+        } catch {}
+      }
+    }
+    await runSql('DELETE FROM subject_files WHERE assignment_id = ?', [id]);
+  }
+
+  await runSql('DELETE FROM assignments WHERE id = ?', [id]);
+  res.json({ ok: true });
+});
+
+app.get('/api/files', async (req, res) => {
+  const semesterId = Number(req.query.semesterId || (await getSetting('active_semester', '6')));
+  const subjectId = req.query.subjectId ? Number(req.query.subjectId) : null;
+  const assignmentId = req.query.assignmentId ? Number(req.query.assignmentId) : null;
+
+  let fileSql = `
+    SELECT f.*, s.name as subject_name, s.code as subject_code, s.color as subject_color,
+           a.title as assignment_title
+    FROM subject_files f
+    JOIN subjects s ON s.id = f.subject_id
+    LEFT JOIN assignments a ON a.id = f.assignment_id
+    WHERE f.semester_id = ?
+  `;
+  const fileParams = [semesterId];
+  if (subjectId) {
+    fileSql += ' AND f.subject_id = ?';
+    fileParams.push(subjectId);
+  }
+  if (assignmentId) {
+    fileSql += ' AND f.assignment_id = ?';
+    fileParams.push(assignmentId);
+  }
+  fileSql += ' ORDER BY f.folder_path ASC, f.created_at DESC, f.id DESC';
+
+  let folderSql = `
+    SELECT sf.*, s.name as subject_name, s.code as subject_code, s.color as subject_color
+    FROM subject_folders sf
+    JOIN subjects s ON s.id = sf.subject_id
+    WHERE sf.semester_id = ?
+  `;
+  const folderParams = [semesterId];
+  if (subjectId) {
+    folderSql += ' AND sf.subject_id = ?';
+    folderParams.push(subjectId);
+  }
+  folderSql += ' ORDER BY sf.folder_path ASC';
+
+  const [files, folders] = await Promise.all([
+    queryAll(fileSql, fileParams),
+    queryAll(folderSql, folderParams),
+  ]);
+
+  res.json({
+    storageMode: isS3Configured() ? 's3' : isTurso ? 'turso' : 'local',
+    rootPath: path.join(FILES_ROOT, `sem-${semesterId}`),
+    files,
+    folders,
+  });
+});
+
+app.post('/api/files/folders', async (req, res) => {
+  const { semesterId, subjectId, folderPath } = req.body || {};
+  const semId = Number(semesterId || (await getSetting('active_semester', '6')));
+  if (!subjectId || !folderPath || !String(folderPath).trim()) {
+    return res.status(400).json({ error: 'subjectId and folderPath are required' });
+  }
+  const subject = await queryGet('SELECT * FROM subjects WHERE id = ?', [Number(subjectId)]);
+  if (!subject) return res.status(404).json({ error: 'Subject not found' });
+
+  const normalized = await ensureSubjectFoldersInDb(semId, Number(subjectId), folderPath);
+  if (!normalized) return res.status(400).json({ error: 'Invalid folder path' });
+
+  const absDir = resolveSafeFilePath(getAssignmentFolderDir(semId, subject, normalized));
+  fs.mkdirSync(absDir, { recursive: true });
+
+  res.status(201).json({ ok: true, folderPath: normalized });
+});
+
+app.delete('/api/files/folders', async (req, res) => {
+  const semesterId = Number(req.query.semesterId || req.body?.semesterId || (await getSetting('active_semester', '6')));
+  const subjectId = Number(req.query.subjectId || req.body?.subjectId);
+  const rawFolder = req.query.folderPath ?? req.body?.folderPath;
+  const recursive = String(req.query.recursive ?? req.body?.recursive ?? 'false') === 'true';
+
+  if (!subjectId || !rawFolder) {
+    return res.status(400).json({ error: 'subjectId and folderPath are required' });
+  }
+  const normalized = normalizeFolderPath(rawFolder);
+  if (!normalized) return res.status(400).json({ error: 'Cannot delete root folder' });
+
+  const subject = await queryGet('SELECT * FROM subjects WHERE id = ?', [subjectId]);
+  if (!subject) return res.status(404).json({ error: 'Subject not found' });
+
+  const filesInside = await queryAll(
+    `SELECT * FROM subject_files
+     WHERE semester_id = ? AND subject_id = ?
+       AND (folder_path = ? OR folder_path LIKE ?)`,
+    [semesterId, subjectId, normalized, `${normalized}/%`]
+  );
+
+  if (filesInside.length > 0 && !recursive) {
+    return res.status(400).json({
+      error: `Folder contains ${filesInside.length} file(s). Delete or move them first, or confirm recursive delete.`,
+    });
+  }
+
+  for (const f of filesInside) {
+    try {
+      const abs = resolveSafeFilePath(f.stored_path);
+      if (fs.existsSync(abs)) fs.unlinkSync(abs);
+    } catch {}
+    if (isS3Configured()) {
+      try {
+        await s3DeleteObject(f.stored_path);
+      } catch {}
+    }
+  }
+
+  await runSql(
+    `DELETE FROM subject_files
+     WHERE semester_id = ? AND subject_id = ? AND (folder_path = ? OR folder_path LIKE ?)`,
+    [semesterId, subjectId, normalized, `${normalized}/%`]
+  );
+  await runSql(
+    `DELETE FROM subject_folders
+     WHERE semester_id = ? AND subject_id = ? AND (folder_path = ? OR folder_path LIKE ?)`,
+    [semesterId, subjectId, normalized, `${normalized}/%`]
+  );
+
+  try {
+    const absDir = resolveSafeFilePath(getAssignmentFolderDir(semesterId, subject, normalized));
+    if (fs.existsSync(absDir)) fs.rmSync(absDir, { recursive: true, force: true });
+  } catch {}
+
+  res.json({ ok: true, deletedFiles: filesInside.length });
+});
+
+app.post('/api/files/upload', (req, res, next) => {
+  uploadMiddleware.array('files', 20)(req, res, (err) => {
+    if (err) {
+      return res.status(400).json({ error: err.message || 'File upload error' });
+    }
+    next();
+  });
+}, async (req, res) => {
+  const uploadedFiles = req.files || [];
+  if (!Array.isArray(uploadedFiles) || uploadedFiles.length === 0) {
+    return res.status(400).json({ error: 'No files uploaded' });
+  }
+
+  const semId = Number(req.body?.semesterId || (await getSetting('active_semester', '6')));
+  const subjectId = Number(req.body?.subjectId);
+  const assignmentId = req.body?.assignmentId ? Number(req.body.assignmentId) : null;
+  const kind = VALID_FILE_KINDS.includes(req.body?.kind) ? req.body.kind : 'resource';
+  const notes = String(req.body?.notes || '').trim();
+
+  if (!subjectId) {
+    return res.status(400).json({ error: 'subjectId is required' });
+  }
+  const subject = await queryGet('SELECT * FROM subjects WHERE id = ?', [subjectId]);
+  if (!subject) return res.status(404).json({ error: 'Subject not found' });
+
+  let assignment = null;
+  if (assignmentId) {
+    assignment = await queryGet('SELECT * FROM assignments WHERE id = ?', [assignmentId]);
+    if (!assignment) return res.status(404).json({ error: 'Assignment not found' });
+  }
+
+  let folderPath = normalizeFolderPath(req.body?.folderPath || '');
+  if (!folderPath && assignment) {
+    folderPath = normalizeFolderPath(`Assignments/${sanitizeSegment(assignment.title, 'Assignment')}`);
+  }
+
+  if (folderPath) {
+    await ensureSubjectFoldersInDb(semId, subjectId, folderPath);
+  }
+
+  const relDir = getAssignmentFolderDir(semId, subject, folderPath);
+  const absDir = resolveSafeFilePath(relDir);
+  fs.mkdirSync(absDir, { recursive: true });
+
+  const created = [];
+  const now = new Date().toISOString();
+
+  for (const file of uploadedFiles) {
+    // Decode latin1 -> utf8 when multer receives non-ASCII filenames from browsers
+    let originalName = file.originalname || 'file';
+    try {
+      const decoded = Buffer.from(originalName, 'latin1').toString('utf8');
+      if (decoded && !decoded.includes('\ufffd')) originalName = decoded;
+    } catch {}
+
+    const safeName = sanitizeFileName(originalName);
+    const uniqueName = `${Date.now()}-${crypto.randomBytes(3).toString('hex')}-${safeName}`;
+    const relPath = `${relDir}/${uniqueName}`;
+    const absPath = resolveSafeFilePath(relPath);
+
+    try {
+      await fs.promises.writeFile(absPath, file.buffer);
+    } catch {
+      // Ephemeral/read-only local disk fallback
+    }
+
+    const useS3 = isS3Configured();
+    if (useS3) {
+      await s3PutObject(
+        relPath,
+        file.buffer,
+        file.mimetype || 'application/octet-stream'
+      );
+    }
+
+    const fileId = await withTransaction(async (tx) => {
+      const info = await runSql(
+        `INSERT INTO subject_files
+         (semester_id, subject_id, assignment_id, folder_path, original_name, stored_path, mime_type, size_bytes, kind, notes, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          semId,
+          subjectId,
+          assignmentId,
+          folderPath,
+          safeName,
+          relPath,
+          file.mimetype || 'application/octet-stream',
+          file.size || file.buffer.length,
+          kind,
+          notes,
+          now,
+        ],
+        tx
+      );
+      const fid = info.lastInsertRowid;
+      if (!useS3) {
+        const buf = file.buffer || Buffer.alloc(0);
+        if (buf.length === 0) {
+          await runSql(
+            'INSERT INTO subject_file_chunks (file_id, chunk_index, data) VALUES (?, 0, ?)',
+            [fid, new Uint8Array(0)],
+            tx
+          );
+        } else {
+          let idx = 0;
+          for (let offset = 0; offset < buf.length; offset += CHUNK_SIZE_BYTES) {
+            const slice = new Uint8Array(buf.subarray(offset, offset + CHUNK_SIZE_BYTES));
+            await runSql(
+              'INSERT INTO subject_file_chunks (file_id, chunk_index, data) VALUES (?, ?, ?)',
+              [fid, idx++, slice],
+              tx
+            );
+          }
+        }
+      }
+      return fid;
+    });
+
+    const row = await queryGet(
+      `SELECT f.*, s.name as subject_name, s.code as subject_code, s.color as subject_color,
+              a.title as assignment_title
+       FROM subject_files f
+       JOIN subjects s ON s.id = f.subject_id
+       LEFT JOIN assignments a ON a.id = f.assignment_id
+       WHERE f.id = ?`,
+      [fileId]
+    );
+    created.push(row);
+  }
+
+  res.status(201).json({ ok: true, files: created });
+});
+
+app.get('/api/files/:id/content', async (req, res) => {
+  const id = Number(req.params.id);
+  const file = await queryGet('SELECT * FROM subject_files WHERE id = ?', [id]);
+  if (!file) return res.status(404).json({ error: 'File not found' });
+
+  const download = req.query.download === '1' || req.query.download === 'true';
+  res.setHeader('Content-Type', file.mime_type || 'application/octet-stream');
+  res.setHeader(
+    'Content-Disposition',
+    `${download ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(file.original_name)}`
+  );
+
+  const absPath = resolveSafeFilePath(file.stored_path);
+  if (fs.existsSync(absPath)) {
+    const stat = fs.statSync(absPath);
+    res.setHeader('Content-Length', String(stat.size));
+    fs.createReadStream(absPath).pipe(res);
+    return;
+  }
+
+  // Fallback to persistent S3/R2 or Turso/SQLite blob chunks (survives Render restarts/redeploys)
+  let assembled = null;
+  if (isS3Configured()) {
+    try {
+      assembled = await s3GetObject(file.stored_path);
+    } catch {
+      assembled = null;
+    }
+  }
+
+  if (!assembled) {
+    const chunks = await queryAll(
+      'SELECT data FROM subject_file_chunks WHERE file_id = ? ORDER BY chunk_index ASC',
+      [id]
+    );
+    if (chunks && chunks.length > 0) {
+      assembled = Buffer.concat(chunks.map((c) => Buffer.from(c.data)));
+    }
+  }
+
+  if (!assembled) {
+    return res.status(404).json({ error: 'File data not found' });
+  }
+  try {
+    fs.mkdirSync(path.dirname(absPath), { recursive: true });
+    fs.writeFileSync(absPath, assembled);
+  } catch {
+    // Ignore local cache write failures
+  }
+
+  res.setHeader('Content-Length', String(assembled.length));
+  res.send(assembled);
+});
+
+app.patch('/api/files/:id', async (req, res) => {
+  const id = Number(req.params.id);
+  const existing = await queryGet('SELECT * FROM subject_files WHERE id = ?', [id]);
+  if (!existing) return res.status(404).json({ error: 'File not found' });
+
+  const subject = await queryGet('SELECT * FROM subjects WHERE id = ?', [existing.subject_id]);
+  const { originalName, folderPath, assignmentId, kind, notes } = req.body || {};
+
+  const nextName =
+    originalName !== undefined ? sanitizeFileName(originalName) : existing.original_name;
+  const nextFolder =
+    folderPath !== undefined ? normalizeFolderPath(folderPath) : existing.folder_path;
+  const nextAssignmentId =
+    assignmentId !== undefined ? (assignmentId ? Number(assignmentId) : null) : existing.assignment_id;
+  const nextKind = kind !== undefined && VALID_FILE_KINDS.includes(kind) ? kind : existing.kind;
+  const nextNotes = notes !== undefined ? String(notes) : existing.notes;
+
+  let nextStoredPath = existing.stored_path;
+  if (!isS3Configured() && nextFolder !== existing.folder_path && subject) {
+    if (nextFolder) {
+      await ensureSubjectFoldersInDb(existing.semester_id, existing.subject_id, nextFolder);
+    }
+    const newRelDir = getAssignmentFolderDir(existing.semester_id, subject, nextFolder);
+    const newAbsDir = resolveSafeFilePath(newRelDir);
+    fs.mkdirSync(newAbsDir, { recursive: true });
+    const baseDiskName = path.basename(existing.stored_path);
+    nextStoredPath = `${newRelDir}/${baseDiskName}`;
+    const oldAbs = resolveSafeFilePath(existing.stored_path);
+    const newAbs = resolveSafeFilePath(nextStoredPath);
+    if (fs.existsSync(oldAbs) && oldAbs !== newAbs) {
+      fs.renameSync(oldAbs, newAbs);
+    }
+  } else if (nextFolder) {
+    await ensureSubjectFoldersInDb(existing.semester_id, existing.subject_id, nextFolder);
+  }
+
+  await runSql(
+    `UPDATE subject_files
+     SET original_name = ?, folder_path = ?, stored_path = ?, assignment_id = ?, kind = ?, notes = ?
+     WHERE id = ?`,
+    [nextName, nextFolder, nextStoredPath, nextAssignmentId, nextKind, nextNotes, id]
+  );
+
+  res.json(
+    await queryGet(
+      `SELECT f.*, s.name as subject_name, s.code as subject_code, s.color as subject_color,
+              a.title as assignment_title
+       FROM subject_files f
+       JOIN subjects s ON s.id = f.subject_id
+       LEFT JOIN assignments a ON a.id = f.assignment_id
+       WHERE f.id = ?`,
+      [id]
+    )
+  );
+});
+
+app.delete('/api/files/:id', async (req, res) => {
+  const id = Number(req.params.id);
+  const existing = await queryGet('SELECT * FROM subject_files WHERE id = ?', [id]);
+  if (!existing) return res.status(404).json({ error: 'File not found' });
+
+  try {
+    const absPath = resolveSafeFilePath(existing.stored_path);
+    if (fs.existsSync(absPath)) fs.unlinkSync(absPath);
+  } catch {}
+  if (isS3Configured()) {
+    try {
+      await s3DeleteObject(existing.stored_path);
+    } catch {}
+  }
+
+  await runSql('DELETE FROM subject_files WHERE id = ?', [id]);
+  res.json({ ok: true });
+});
+
 // ---------------- EXPORT / IMPORT BACKUP ----------------
 app.get('/api/export', async (_req, res) => {
   const [
@@ -1912,6 +2614,10 @@ app.get('/api/export', async (_req, res) => {
     transactions,
     exams,
     sleep_logs,
+    assignments,
+    subject_folders,
+    subject_files,
+    rawChunks,
   ] = await Promise.all([
     readSettingsObject(),
     queryAll('SELECT * FROM semesters ORDER BY id ASC'),
@@ -1926,7 +2632,18 @@ app.get('/api/export', async (_req, res) => {
     queryAll('SELECT * FROM transactions ORDER BY id ASC'),
     queryAll('SELECT * FROM exams ORDER BY id ASC'),
     queryAll('SELECT * FROM sleep_logs ORDER BY id ASC'),
+    queryAll('SELECT * FROM assignments ORDER BY id ASC'),
+    queryAll('SELECT * FROM subject_folders ORDER BY id ASC'),
+    queryAll('SELECT * FROM subject_files ORDER BY id ASC'),
+    queryAll('SELECT id, file_id, chunk_index, data FROM subject_file_chunks ORDER BY file_id ASC, chunk_index ASC'),
   ]);
+
+  const subject_file_chunks = rawChunks.map((c) => ({
+    id: c.id,
+    file_id: c.file_id,
+    chunk_index: c.chunk_index,
+    data_b64: Buffer.from(c.data).toString('base64'),
+  }));
 
   res.json({
     exportedAt: new Date().toISOString(),
@@ -1944,6 +2661,10 @@ app.get('/api/export', async (_req, res) => {
     transactions,
     exams,
     sleep_logs,
+    assignments,
+    subject_folders,
+    subject_files,
+    subject_file_chunks,
   });
 });
 
@@ -1955,6 +2676,10 @@ app.post('/api/import', async (req, res) => {
 
   await withTransaction(async (tx) => {
     for (const tbl of [
+      'subject_file_chunks',
+      'subject_files',
+      'subject_folders',
+      'assignments',
       'goal_milestones',
       'goals',
       'habit_logs',
@@ -2048,6 +2773,68 @@ app.post('/api/import', async (req, res) => {
       await runSql(
         'INSERT INTO sleep_logs (id, sleep_at, wake_at, duration_mins, wake_date, source, quality, notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [r.id, r.sleep_at, r.wake_at || '', r.duration_mins || 0, r.wake_date || '', r.source || 'manual', r.quality ?? null, r.notes || '', r.created_at || new Date().toISOString()],
+        tx
+      );
+    }
+    for (const r of data.assignments || []) {
+      await runSql(
+        `INSERT INTO assignments (id, semester_id, subject_id, title, description, assignment_type, status, priority, due_date, due_time, max_marks, obtained_marks, submission_url, submitted_at, notes, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          r.id,
+          r.semester_id,
+          r.subject_id,
+          r.title,
+          r.description || '',
+          r.assignment_type || 'Assignment',
+          r.status || 'pending',
+          r.priority || 'medium',
+          r.due_date || '',
+          r.due_time || '',
+          r.max_marks ?? null,
+          r.obtained_marks ?? null,
+          r.submission_url || '',
+          r.submitted_at || '',
+          r.notes || '',
+          r.created_at || new Date().toISOString(),
+          r.updated_at || new Date().toISOString(),
+        ],
+        tx
+      );
+    }
+    for (const r of data.subject_folders || []) {
+      await runSql(
+        'INSERT INTO subject_folders (id, semester_id, subject_id, folder_path, created_at) VALUES (?, ?, ?, ?, ?)',
+        [r.id, r.semester_id, r.subject_id, r.folder_path, r.created_at || new Date().toISOString()],
+        tx
+      );
+    }
+    for (const r of data.subject_files || []) {
+      await runSql(
+        `INSERT INTO subject_files (id, semester_id, subject_id, assignment_id, folder_path, original_name, stored_path, mime_type, size_bytes, kind, notes, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          r.id,
+          r.semester_id,
+          r.subject_id,
+          r.assignment_id ?? null,
+          r.folder_path || '',
+          r.original_name,
+          r.stored_path,
+          r.mime_type || 'application/octet-stream',
+          r.size_bytes || 0,
+          r.kind || 'resource',
+          r.notes || '',
+          r.created_at || new Date().toISOString(),
+        ],
+        tx
+      );
+    }
+    for (const c of data.subject_file_chunks || []) {
+      const buf = c.data_b64 ? Buffer.from(c.data_b64, 'base64') : Buffer.alloc(0);
+      await runSql(
+        'INSERT INTO subject_file_chunks (id, file_id, chunk_index, data) VALUES (?, ?, ?, ?)',
+        [c.id, c.file_id, c.chunk_index, new Uint8Array(buf)],
         tx
       );
     }

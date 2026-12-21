@@ -4,6 +4,7 @@ import { AuthGate } from './components/AuthGate';
 import { Layout } from './components/Layout';
 import { OverviewPage } from './components/OverviewPage';
 import { CollegePage } from './components/CollegePage';
+import { AssignmentsPage } from './components/AssignmentsPage';
 import { ExamsPage } from './components/ExamsPage';
 import { SleepPage } from './components/SleepPage';
 import { TodosPage } from './components/TodosPage';
@@ -122,6 +123,15 @@ export function App() {
             semesterName={selectedSemName}
             settings={settings}
             onOpenUpload={() => setUploadOpen(true)}
+            refreshSignal={refreshSignal}
+            onDataChanged={bumpRefresh}
+          />
+        )}
+
+        {page === 'assignments' && (
+          <AssignmentsPage
+            semesterId={selectedSemesterId}
+            semesterName={selectedSemName}
             refreshSignal={refreshSignal}
             onDataChanged={bumpRefresh}
           />
