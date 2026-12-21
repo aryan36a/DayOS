@@ -5,11 +5,6 @@ import {
   Folder,
   FolderPlus,
   FolderOpen,
-  FileText,
-  FileImage,
-  FileCode,
-  FileArchive,
-  File as FileIcon,
   Download,
   Trash2,
   Edit3,
@@ -28,6 +23,7 @@ import {
 } from 'lucide-react';
 import { api, formatBytes, formatTime12, todayISO } from '../lib/api';
 import { Modal } from './Modal';
+import { FILE_KIND_META, FilePreviewModal, FileTypeIcon } from './FilePreviewModal';
 import type {
   Assignment,
   AssignmentPriority,
@@ -86,44 +82,6 @@ const PRIORITY_META: Record<AssignmentPriority, { label: string; badge: string }
   medium: { label: 'Medium', badge: 'border-white/[0.1] bg-white/[0.04] text-zinc-300' },
   low: { label: 'Low', badge: 'border-white/[0.06] bg-transparent text-zinc-500' },
 };
-
-const FILE_KIND_META: Record<SubjectFileKind, { label: string; badge: string }> = {
-  brief: { label: 'Brief / Prompt', badge: 'border-amber-500/30 bg-amber-500/10 text-amber-300' },
-  submission: { label: 'Submission', badge: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300' },
-  resource: { label: 'Resource / Doc', badge: 'border-sky-500/30 bg-sky-500/10 text-sky-300' },
-  notes: { label: 'Notes', badge: 'border-violet-500/30 bg-violet-500/10 text-violet-300' },
-};
-
-function isImageFile(f: SubjectFile): boolean {
-  return (
-    f.mime_type.startsWith('image/') ||
-    /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(f.original_name)
-  );
-}
-
-function isPdfFile(f: SubjectFile): boolean {
-  return f.mime_type === 'application/pdf' || /\.pdf$/i.test(f.original_name);
-}
-
-function isTextFile(f: SubjectFile): boolean {
-  return (
-    f.mime_type.startsWith('text/') ||
-    f.mime_type === 'application/json' ||
-    /\.(txt|md|markdown|csv|tsv|json|js|jsx|ts|tsx|py|java|c|cpp|h|hpp|sql|html|css|xml|yaml|yml|log)$/i.test(
-      f.original_name
-    )
-  );
-}
-
-function FileTypeIcon({ file }: { file: SubjectFile }) {
-  if (isImageFile(file)) return <FileImage className="h-4 w-4 text-sky-400" />;
-  if (isPdfFile(file)) return <FileText className="h-4 w-4 text-rose-400" />;
-  if (isTextFile(file)) return <FileCode className="h-4 w-4 text-emerald-400" />;
-  if (/\.(zip|rar|7z|tar|gz)$/i.test(file.original_name)) {
-    return <FileArchive className="h-4 w-4 text-amber-400" />;
-  }
-  return <FileIcon className="h-4 w-4 text-zinc-400" />;
-}
 
 function dueBadge(dueDate: string, status: AssignmentStatus, today: string) {
   if (!dueDate) return null;
@@ -226,8 +184,6 @@ export function AssignmentsPage({
 
   // File Preview Modal
   const [previewFile, setPreviewFile] = useState<SubjectFile | null>(null);
-  const [previewText, setPreviewText] = useState<string>('');
-  const [previewLoading, setPreviewLoading] = useState(false);
 
   // Unified UI Delete Confirmation Modal
   const [deleteTarget, setDeleteTarget] = useState<
@@ -256,30 +212,6 @@ export function AssignmentsPage({
   useEffect(() => {
     load();
   }, [load, refreshSignal]);
-
-  // Load text preview when previewing text/code file
-  useEffect(() => {
-    if (!previewFile || !isTextFile(previewFile)) {
-      setPreviewText('');
-      return;
-    }
-    let cancelled = false;
-    setPreviewLoading(true);
-    fetch(`/api/files/${previewFile.id}/content`, { credentials: 'include' })
-      .then((r) => r.text())
-      .then((txt) => {
-        if (!cancelled) setPreviewText(txt.slice(0, 120000));
-      })
-      .catch(() => {
-        if (!cancelled) setPreviewText('Unable to load text preview.');
-      })
-      .finally(() => {
-        if (!cancelled) setPreviewLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [previewFile]);
 
   function openAddAssignment(presetSubjectId?: number) {
     setEditing(null);
@@ -1956,81 +1888,7 @@ export function AssignmentsPage({
       </Modal>
 
       {/* Modal: File Preview */}
-      <Modal
-        open={Boolean(previewFile)}
-        onClose={() => setPreviewFile(null)}
-        title={previewFile?.original_name || 'File Preview'}
-        subtitle={
-          previewFile
-            ? `${previewFile.subject_code || previewFile.subject_name || ''} · ${formatBytes(
-                previewFile.size_bytes
-              )} · ${previewFile.folder_path || 'Root'}`
-            : ''
-        }
-        maxWidth="max-w-4xl"
-      >
-        {previewFile && (
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span
-                className={`rounded border px-2 py-0.5 text-[11px] ${
-                  FILE_KIND_META[previewFile.kind].badge
-                }`}
-              >
-                {FILE_KIND_META[previewFile.kind].label}
-              </span>
-              <a
-                href={`/api/files/${previewFile.id}/content?download=1`}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white"
-              >
-                <Download className="h-3.5 w-3.5" />
-                Download File
-              </a>
-            </div>
-
-            {isPdfFile(previewFile) ? (
-              <iframe
-                src={`/api/files/${previewFile.id}/content`}
-                title={previewFile.original_name}
-                className="h-[70vh] w-full rounded-lg border border-white/[0.08] bg-black"
-              />
-            ) : isImageFile(previewFile) ? (
-              <div className="flex max-h-[70vh] items-center justify-center overflow-auto rounded-lg border border-white/[0.08] bg-black p-2">
-                <img
-                  src={`/api/files/${previewFile.id}/content`}
-                  alt={previewFile.original_name}
-                  className="max-h-[66vh] rounded object-contain"
-                />
-              </div>
-            ) : isTextFile(previewFile) ? (
-              <div className="max-h-[65vh] overflow-auto rounded-lg border border-white/[0.08] bg-[#060608] p-4 font-mono text-xs leading-relaxed text-zinc-200">
-                {previewLoading ? (
-                  <span className="text-zinc-500">Loading preview...</span>
-                ) : (
-                  <pre className="whitespace-pre-wrap break-words">{previewText}</pre>
-                )}
-              </div>
-            ) : (
-              <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-white/[0.1] bg-[#111115] py-12 text-center">
-                <FileTypeIcon file={previewFile} />
-                <p className="mt-2 text-xs font-medium text-zinc-200">
-                  {previewFile.original_name}
-                </p>
-                <p className="mt-1 text-[11px] text-zinc-500">
-                  Inline preview is not available for this file format ({previewFile.mime_type}).
-                </p>
-                <a
-                  href={`/api/files/${previewFile.id}/content?download=1`}
-                  className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  Download ({formatBytes(previewFile.size_bytes)})
-                </a>
-              </div>
-            )}
-          </div>
-        )}
-      </Modal>
+      <FilePreviewModal file={previewFile} onClose={() => setPreviewFile(null)} />
 
       {/* Modal: Themed Delete Confirmation */}
       <Modal

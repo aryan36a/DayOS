@@ -2,6 +2,7 @@ export type PageKey =
   | 'overview'
   | 'college'
   | 'assignments'
+  | 'resources'
   | 'exams'
   | 'sleep'
   | 'todos'

@@ -5,6 +5,7 @@ import { Layout } from './components/Layout';
 import { OverviewPage } from './components/OverviewPage';
 import { CollegePage } from './components/CollegePage';
 import { AssignmentsPage } from './components/AssignmentsPage';
+import { ResourcesPage } from './components/ResourcesPage';
 import { ExamsPage } from './components/ExamsPage';
 import { SleepPage } from './components/SleepPage';
 import { TodosPage } from './components/TodosPage';
@@ -169,6 +170,15 @@ export function App() {
 
         {page === 'assignments' && (
           <AssignmentsPage
+            semesterId={selectedSemesterId}
+            semesterName={selectedSemName}
+            refreshSignal={refreshSignal}
+            onDataChanged={noopChanged}
+          />
+        )}
+
+        {page === 'resources' && (
+          <ResourcesPage
             semesterId={selectedSemesterId}
             semesterName={selectedSemName}
             refreshSignal={refreshSignal}
