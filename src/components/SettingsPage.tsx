@@ -1,15 +1,23 @@
 import React, { useState } from 'react';
 import { Save, Download, Upload, Shield, CheckCircle2, AlertCircle } from 'lucide-react';
 import { api } from '../lib/api';
-import type { AppSettings } from '../types';
+import type { AppSettings, AuthUser } from '../types';
 
 interface SettingsPageProps {
   settings: AppSettings;
+  currentUser?: AuthUser | null;
   onUpdated: () => void;
+  onLoggedOutAll?: () => void;
   authDisabled: boolean;
 }
 
-export function SettingsPage({ settings, onUpdated, authDisabled }: SettingsPageProps) {
+export function SettingsPage({
+  settings,
+  currentUser,
+  onUpdated,
+  onLoggedOutAll,
+  authDisabled,
+}: SettingsPageProps) {
   const [form, setForm] = useState({
     userName: settings.userName,
     activeSemester: settings.activeSemester,
@@ -237,15 +245,36 @@ export function SettingsPage({ settings, onUpdated, authDisabled }: SettingsPage
           onSubmit={changePin}
           className="space-y-3.5 rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-5"
         >
-          <div className="flex items-center gap-2">
-            <Shield className="h-4 w-4 text-zinc-300" />
-            <h2 className="text-sm font-semibold text-zinc-100">Change PIN / Password</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Shield className="h-4 w-4 text-zinc-300" />
+              <div>
+                <h2 className="text-sm font-semibold text-zinc-100">Account & Security</h2>
+                {currentUser && (
+                  <p className="font-mono text-[11px] text-zinc-500">
+                    Signed in as @{currentUser.username} ({currentUser.role})
+                  </p>
+                )}
+              </div>
+            </div>
+            {onLoggedOutAll && (
+              <button
+                type="button"
+                onClick={async () => {
+                  await api.post('/api/auth/logout-all');
+                  onLoggedOutAll();
+                }}
+                className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20"
+              >
+                Sign Out All Devices
+              </button>
+            )}
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
             <input
               type="password"
               required
-              placeholder="Current PIN / Password"
+              placeholder="Current Password / PIN"
               value={pinForm.currentPasscode}
               onChange={(e) => setPinForm({ ...pinForm, currentPasscode: e.target.value })}
               className="rounded-lg border border-white/[0.09] bg-[#111115] px-3 py-2 text-xs text-zinc-100"
@@ -253,7 +282,8 @@ export function SettingsPage({ settings, onUpdated, authDisabled }: SettingsPage
             <input
               type="password"
               required
-              placeholder="New PIN / Password (min 4 chars)"
+              minLength={6}
+              placeholder="New Password (min 6 chars)"
               value={pinForm.newPasscode}
               onChange={(e) => setPinForm({ ...pinForm, newPasscode: e.target.value })}
               className="rounded-lg border border-white/[0.09] bg-[#111115] px-3 py-2 text-xs text-zinc-100"
@@ -263,7 +293,7 @@ export function SettingsPage({ settings, onUpdated, authDisabled }: SettingsPage
             type="submit"
             className="rounded-lg border border-white/[0.1] bg-[#111115] px-3.5 py-1.5 text-xs font-medium text-zinc-200 hover:border-white/25"
           >
-            Update PIN
+            Update Password
           </button>
         </form>
       )}

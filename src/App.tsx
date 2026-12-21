@@ -12,6 +12,7 @@ import { GoalsPage } from './components/GoalsPage';
 import { ExpensesPage } from './components/ExpensesPage';
 import { SemestersPage } from './components/SemestersPage';
 import { SettingsPage } from './components/SettingsPage';
+import { AdminPage } from './components/AdminPage';
 import { TimetableUploadModal } from './components/TimetableUploadModal';
 import type { AppSettings, AuthStatus, PageKey, SemestersResponse } from './types';
 
@@ -20,7 +21,7 @@ export function App() {
   const [page, setPage] = useState<PageKey>('overview');
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [semestersData, setSemestersData] = useState<SemestersResponse | null>(null);
-  const [selectedSemesterId, setSelectedSemesterId] = useState<number>(6);
+  const [selectedSemesterId, setSelectedSemesterId] = useState<number>(1);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [refreshSignal, setRefreshSignal] = useState(0);
 
@@ -37,7 +38,7 @@ export function App() {
     setSettings(s);
     setSemestersData(sems);
     setSelectedSemesterId((prev) =>
-      sems.semesters.some((x) => x.id === prev) ? prev : s.activeSemester || 6
+      sems.semesters.some((x) => x.id === prev) ? prev : s.activeSemester || 1
     );
   }, []);
 
@@ -48,17 +49,22 @@ export function App() {
   useEffect(() => {
     if (auth?.authenticated) {
       loadWorkspace();
+    } else {
+      setSettings(null);
+      setSemestersData(null);
+      setPage('overview');
     }
   }, [auth?.authenticated, loadWorkspace]);
 
   const bumpRefresh = useCallback(() => {
     setRefreshSignal((n) => n + 1);
+    checkAuth();
     loadWorkspace();
-  }, [loadWorkspace]);
+  }, [checkAuth, loadWorkspace]);
 
   async function handleLogout() {
     await api.post('/api/auth/logout');
-    setAuth({ authenticated: false, setupRequired: false, authDisabled: false });
+    setAuth({ authenticated: false, setupRequired: false, authDisabled: false, user: null });
   }
 
   if (!auth) {
@@ -98,6 +104,8 @@ export function App() {
         page={page}
         onNavigate={setPage}
         settings={settings}
+        currentUser={auth.user}
+        pendingApprovalsCount={auth.pendingApprovalsCount || 0}
         semesters={semestersData.semesters}
         selectedSemesterId={selectedSemesterId}
         onSelectSemester={setSelectedSemesterId}
@@ -193,8 +201,18 @@ export function App() {
         {page === 'settings' && (
           <SettingsPage
             settings={settings}
+            currentUser={auth.user}
             onUpdated={bumpRefresh}
+            onLoggedOutAll={handleLogout}
             authDisabled={auth.authDisabled}
+          />
+        )}
+
+        {page === 'admin' && auth.user?.role === 'admin' && (
+          <AdminPage
+            currentUserId={auth.user.id}
+            refreshSignal={refreshSignal}
+            onDataChanged={bumpRefresh}
           />
         )}
       </Layout>

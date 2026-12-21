@@ -229,6 +229,15 @@ export function AssignmentsPage({
   const [previewText, setPreviewText] = useState<string>('');
   const [previewLoading, setPreviewLoading] = useState(false);
 
+  // Unified UI Delete Confirmation Modal
+  const [deleteTarget, setDeleteTarget] = useState<
+    | { kind: 'folder'; name: string; fullPath: string; fileCount: number }
+    | { kind: 'file'; file: SubjectFile }
+    | { kind: 'assignment'; assignment: Assignment; deleteFiles: boolean }
+    | null
+  >(null);
+  const [deleting, setDeleting] = useState(false);
+
   const load = useCallback(async () => {
     const [subs, assigns, filesRes] = await Promise.all([
       api.get<Subject[]>(`/api/subjects?semesterId=${semesterId}`),
@@ -383,10 +392,27 @@ export function AssignmentsPage({
     onDataChanged();
   }
 
-  async function deleteAssignment(a: Assignment) {
-    await api.del(`/api/assignments/${a.id}`);
+  async function deleteAssignment(a: Assignment, deleteFiles = false) {
+    await api.del(`/api/assignments/${a.id}${deleteFiles ? '?deleteFiles=true' : ''}`);
     await load();
     onDataChanged();
+  }
+
+  async function confirmDelete() {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      if (deleteTarget.kind === 'folder') {
+        await deleteFolder(deleteTarget.fullPath, deleteTarget.fileCount > 0);
+      } else if (deleteTarget.kind === 'file') {
+        await deleteFile(deleteTarget.file.id);
+      } else {
+        await deleteAssignment(deleteTarget.assignment, deleteTarget.deleteFiles);
+      }
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
+    }
   }
 
   function triggerQuickAttach(a: Assignment, kind: SubjectFileKind) {
@@ -810,7 +836,13 @@ export function AssignmentsPage({
               <Edit3 className="h-3.5 w-3.5" />
             </button>
             <button
-              onClick={() => deleteAssignment(a)}
+              onClick={() =>
+                setDeleteTarget({
+                  kind: 'assignment',
+                  assignment: a,
+                  deleteFiles: false,
+                })
+              }
               title="Delete assignment"
               className="rounded p-1.5 text-zinc-500 hover:bg-white/[0.05] hover:text-rose-400"
             >
@@ -845,7 +877,7 @@ export function AssignmentsPage({
                 <Download className="h-3 w-3" />
               </a>
               <button
-                onClick={() => deleteFile(f.id)}
+                onClick={() => setDeleteTarget({ kind: 'file', file: f })}
                 title="Remove file"
                 className="text-zinc-600 hover:text-rose-400"
               >
@@ -1391,16 +1423,14 @@ export function AssignmentsPage({
                         </div>
                       </button>
                       <button
-                        onClick={() => {
-                          if (
-                            cf.fileCount === 0 ||
-                            window.confirm(
-                              `Delete folder "${cf.name}" and all ${cf.fileCount} file(s) inside it?`
-                            )
-                          ) {
-                            deleteFolder(cf.fullPath, cf.fileCount > 0);
-                          }
-                        }}
+                        onClick={() =>
+                          setDeleteTarget({
+                            kind: 'folder',
+                            name: cf.name,
+                            fullPath: cf.fullPath,
+                            fileCount: cf.fileCount,
+                          })
+                        }
                         title="Delete folder"
                         className="rounded p-1 text-zinc-600 hover:text-rose-400"
                       >
@@ -1505,7 +1535,7 @@ export function AssignmentsPage({
                           <Edit3 className="h-3.5 w-3.5" />
                         </button>
                         <button
-                          onClick={() => deleteFile(f.id)}
+                          onClick={() => setDeleteTarget({ kind: 'file', file: f })}
                           title="Delete file"
                           className="rounded p-1.5 text-zinc-500 hover:bg-white/[0.05] hover:text-rose-400"
                         >
@@ -1998,6 +2028,123 @@ export function AssignmentsPage({
                 </a>
               </div>
             )}
+          </div>
+        )}
+      </Modal>
+
+      {/* Modal: Themed Delete Confirmation */}
+      <Modal
+        open={Boolean(deleteTarget)}
+        onClose={() => {
+          if (!deleting) setDeleteTarget(null);
+        }}
+        title={
+          deleteTarget?.kind === 'folder'
+            ? 'Delete Folder'
+            : deleteTarget?.kind === 'file'
+            ? 'Delete File'
+            : 'Delete Assignment'
+        }
+        subtitle="This action cannot be undone."
+        maxWidth="max-w-md"
+      >
+        {deleteTarget && (
+          <div className="space-y-4">
+            <div className="flex items-start gap-3 rounded-lg border border-rose-500/25 bg-rose-500/[0.07] p-3.5">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+              <div className="min-w-0 text-xs leading-relaxed text-zinc-300">
+                {deleteTarget.kind === 'folder' && (
+                  <>
+                    Are you sure you want to delete folder{' '}
+                    <span className="font-semibold text-zinc-100">"{deleteTarget.name}"</span>
+                    {deleteTarget.fileCount > 0 ? (
+                      <>
+                        {' '}
+                        and all{' '}
+                        <span className="font-mono font-semibold text-rose-300">
+                          {deleteTarget.fileCount} file(s)
+                        </span>{' '}
+                        inside it?
+                      </>
+                    ) : (
+                      '?'
+                    )}
+                  </>
+                )}
+
+                {deleteTarget.kind === 'file' && (
+                  <>
+                    Delete{' '}
+                    <span className="break-all font-semibold text-zinc-100">
+                      "{deleteTarget.file.original_name}"
+                    </span>{' '}
+                    <span className="font-mono text-[11px] text-zinc-400">
+                      ({formatBytes(deleteTarget.file.size_bytes)})
+                    </span>{' '}
+                    permanently from your subject filesystem?
+                  </>
+                )}
+
+                {deleteTarget.kind === 'assignment' && (
+                  <>
+                    Delete assignment{' '}
+                    <span className="font-semibold text-zinc-100">
+                      "{deleteTarget.assignment.title}"
+                    </span>
+                    ?
+                  </>
+                )}
+              </div>
+            </div>
+
+            {deleteTarget.kind === 'assignment' && deleteTarget.assignment.fileCount > 0 && (
+              <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-white/[0.08] bg-[#111115] px-3 py-2.5 text-xs text-zinc-300">
+                <input
+                  type="checkbox"
+                  checked={deleteTarget.deleteFiles}
+                  onChange={(e) =>
+                    setDeleteTarget({
+                      ...deleteTarget,
+                      deleteFiles: e.target.checked,
+                    })
+                  }
+                  className="h-3.5 w-3.5 rounded border-white/20 bg-[#0b0b0e] accent-rose-500"
+                />
+                <span>
+                  Also permanently delete{' '}
+                  <strong className="font-mono text-zinc-100">
+                    {deleteTarget.assignment.fileCount}
+                  </strong>{' '}
+                  attached file(s) from the filesystem
+                </span>
+              </label>
+            )}
+
+            <div className="flex justify-end gap-2 border-t border-white/[0.08] pt-3">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setDeleteTarget(null)}
+                className="rounded-lg border border-white/[0.08] bg-[#111115] px-3.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-white/20 hover:text-zinc-100 disabled:opacity-40"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={confirmDelete}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-400 disabled:opacity-40"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {deleting
+                  ? 'Deleting...'
+                  : deleteTarget.kind === 'folder'
+                  ? 'Delete Folder'
+                  : deleteTarget.kind === 'file'
+                  ? 'Delete File'
+                  : 'Delete Assignment'}
+              </button>
+            </div>
           </div>
         )}
       </Modal>

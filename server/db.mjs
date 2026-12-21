@@ -144,6 +144,76 @@ export async function setSetting(key, value) {
   );
 }
 
+export async function getUserSetting(userId, key, fallback = null) {
+  const row = await queryGet(
+    'SELECT value FROM user_settings WHERE user_id = ? AND key = ?',
+    [Number(userId), key]
+  );
+  return row ? row.value : fallback;
+}
+
+export async function setUserSetting(userId, key, value, tx = null) {
+  await runSql(
+    `INSERT INTO user_settings (user_id, key, value) VALUES (?, ?, ?)
+     ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`,
+    [Number(userId), key, String(value)],
+    tx
+  );
+}
+
+export async function seedUserDefaults(userId, displayName = 'Student', tx = null) {
+  const existingToken = await queryGet(
+    'SELECT value FROM user_settings WHERE user_id = ? AND key = ?',
+    [Number(userId), 'sleep_webhook_token'],
+    tx
+  );
+  const defaults = {
+    user_name: displayName || 'Student',
+    active_semester: '1',
+    total_semesters: '8',
+    default_attendance_target: '75',
+    monthly_budget: '12000',
+    currency_symbol: '₹',
+    category_budgets: JSON.stringify(DEFAULT_CATEGORY_BUDGETS),
+    show_sunday: 'false',
+    prior_cgpa: '',
+    prior_cgpa_sems: '0',
+    sleep_target_hours: '7.5',
+    ...(existingToken ? {} : { sleep_webhook_token: crypto.randomBytes(18).toString('hex') }),
+  };
+
+  for (const [k, v] of Object.entries(defaults)) {
+    const existing = await queryGet(
+      'SELECT value FROM user_settings WHERE user_id = ? AND key = ?',
+      [Number(userId), k],
+      tx
+    );
+    if (!existing) {
+      await setUserSetting(userId, k, v, tx);
+    }
+  }
+
+  const semCountRow = await queryGet(
+    'SELECT COUNT(*) as c FROM semesters WHERE user_id = ?',
+    [Number(userId)],
+    tx
+  );
+  if ((semCountRow?.c || 0) === 0) {
+    for (let i = 1; i <= 8; i++) {
+      const status = i === 1 ? 'active' : 'upcoming';
+      const notes =
+        i === 1
+          ? 'Current semester — upload your timetable to begin tracking attendance.'
+          : 'Upcoming semester.';
+      await runSql(
+        'INSERT INTO semesters (user_id, sem_number, name, status, start_date, end_date, sgpa, credits, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [Number(userId), i, `Semester ${i}`, status, '', '', null, null, notes],
+        tx
+      );
+    }
+  }
+}
+
 export async function initSchema() {
   if (isTurso) {
     await execSql('PRAGMA foreign_keys = ON;');
@@ -155,15 +225,39 @@ export async function initSchema() {
       value TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      display_name TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      password_salt TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'user' CHECK(role IN ('admin', 'user')),
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'rejected', 'suspended')),
+      token_version INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      approved_at TEXT DEFAULT '',
+      last_login_at TEXT DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS user_settings (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      key TEXT NOT NULL,
+      value TEXT NOT NULL,
+      PRIMARY KEY (user_id, key)
+    );
+
     CREATE TABLE IF NOT EXISTS semesters (
-      id INTEGER PRIMARY KEY,
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL DEFAULT 1 REFERENCES users(id) ON DELETE CASCADE,
+      sem_number INTEGER NOT NULL DEFAULT 1,
       name TEXT NOT NULL,
       status TEXT NOT NULL CHECK(status IN ('completed', 'active', 'upcoming')),
       start_date TEXT,
       end_date TEXT,
       sgpa REAL,
       credits REAL,
-      notes TEXT DEFAULT ''
+      notes TEXT DEFAULT '',
+      UNIQUE(user_id, sem_number)
     );
 
     CREATE TABLE IF NOT EXISTS subjects (
@@ -380,7 +474,108 @@ export async function initSchema() {
   `);
 
   await migrateAttendanceLogs();
-  await seedInitialDefaults();
+  await migrateToMultiUser();
+}
+
+async function hasColumn(tableName, columnName) {
+  const cols = await queryAll(`PRAGMA table_info(${tableName})`);
+  return cols.some((c) => c.name === columnName);
+}
+
+async function migrateToMultiUser() {
+  if (!(await getSetting('session_secret'))) {
+    await setSetting('session_secret', crypto.randomBytes(32).toString('hex'));
+  }
+
+  // Migrate legacy single-user passcode + data into User #1 (admin, approved)
+  const userCountRow = await queryGet('SELECT COUNT(*) as c FROM users');
+  if ((userCountRow?.c || 0) === 0) {
+    const legacyHash = await getSetting('passcode_hash');
+    const legacySalt = await getSetting('passcode_salt');
+    const legacySubjects = await queryGet('SELECT COUNT(*) as c FROM subjects');
+    if (legacyHash && legacySalt) {
+      const legacyName = (await getSetting('user_name', 'Admin')) || 'Admin';
+      const cleaned = legacyName
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]/g, '');
+      const username = cleaned.length >= 3 ? cleaned.slice(0, 32) : 'admin';
+      const now = new Date().toISOString();
+      await runSql(
+        `INSERT INTO users (id, username, display_name, password_hash, password_salt, role, status, token_version, created_at, approved_at)
+         VALUES (1, ?, ?, ?, ?, 'admin', 'approved', 1, ?, ?)`,
+        [username, legacyName, legacyHash, legacySalt, now, now]
+      );
+      const userSettingKeys = [
+        'user_name',
+        'active_semester',
+        'total_semesters',
+        'default_attendance_target',
+        'monthly_budget',
+        'currency_symbol',
+        'category_budgets',
+        'show_sunday',
+        'prior_cgpa',
+        'prior_cgpa_sems',
+        'sleep_target_hours',
+        'sleep_webhook_token',
+      ];
+      for (const k of userSettingKeys) {
+        const val = await getSetting(k);
+        if (val !== null) {
+          await setUserSetting(1, k, val);
+        }
+      }
+    } else if ((legacySubjects?.c || 0) > 0) {
+      // Edge case: data existed without passcode; preserve under placeholder until setup sets password
+    }
+  }
+
+  // Ensure semesters table has user_id and sem_number without dropping the table (avoids ON DELETE CASCADE over HTTP)
+  if (!(await hasColumn('semesters', 'user_id'))) {
+    await execSql('ALTER TABLE semesters ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1;');
+  }
+  if (!(await hasColumn('semesters', 'sem_number'))) {
+    await execSql(`
+      ALTER TABLE semesters ADD COLUMN sem_number INTEGER NOT NULL DEFAULT 1;
+      UPDATE semesters SET sem_number = id;
+    `);
+  }
+  await execSql(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_semesters_user_semnum ON semesters(user_id, sem_number);
+  `);
+
+  // Add user_id column to all user-owned tables if missing
+  const scopedTables = [
+    'subjects',
+    'timetable_slots',
+    'attendance_logs',
+    'todos',
+    'habits',
+    'goals',
+    'transactions',
+    'exams',
+    'sleep_logs',
+    'assignments',
+    'subject_folders',
+    'subject_files',
+  ];
+
+  for (const tbl of scopedTables) {
+    if (!(await hasColumn(tbl, 'user_id'))) {
+      await execSql(`
+        ALTER TABLE ${tbl} ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1;
+        CREATE INDEX IF NOT EXISTS idx_${tbl}_user ON ${tbl}(user_id);
+      `);
+    } else {
+      await execSql(`CREATE INDEX IF NOT EXISTS idx_${tbl}_user ON ${tbl}(user_id);`);
+    }
+  }
+
+  const u1 = await queryGet('SELECT id, display_name FROM users WHERE id = 1');
+  if (u1) {
+    await seedUserDefaults(1, u1.display_name);
+  }
 }
 
 async function migrateAttendanceLogs() {
@@ -429,60 +624,4 @@ async function migrateAttendanceLogs() {
   }
 }
 
-async function seedInitialDefaults() {
-  const secret = await getSetting('session_secret');
-  if (!secret) {
-    await setSetting('session_secret', crypto.randomBytes(32).toString('hex'));
-  }
-  if (!(await getSetting('sleep_webhook_token'))) {
-    await setSetting('sleep_webhook_token', crypto.randomBytes(18).toString('hex'));
-  }
 
-  const defaults = {
-    user_name: 'Student',
-    active_semester: '6',
-    total_semesters: '8',
-    default_attendance_target: '75',
-    monthly_budget: '12000',
-    currency_symbol: '₹',
-    category_budgets: JSON.stringify(DEFAULT_CATEGORY_BUDGETS),
-    show_sunday: 'false',
-    prior_cgpa: '7.03',
-    prior_cgpa_sems: '4',
-    sleep_target_hours: '7.5',
-  };
-
-  for (const [k, v] of Object.entries(defaults)) {
-    if ((await getSetting(k)) === null) {
-      await setSetting(k, v);
-    }
-  }
-
-  const semCountRow = await queryGet('SELECT COUNT(*) as c FROM semesters');
-  if ((semCountRow?.c || 0) === 0) {
-    for (let i = 1; i <= 8; i++) {
-      const status = i < 6 ? 'completed' : i === 6 ? 'active' : 'upcoming';
-      const notes =
-        i === 6
-          ? 'Current semester — upload your timetable to begin tracking attendance.'
-          : i === 5
-          ? 'Results yet to be declared.'
-          : i <= 4
-          ? 'Combined Sem 1–4 CGPA: 7.03'
-          : 'Upcoming semester.';
-      await runSql(
-        'INSERT INTO semesters (id, name, status, start_date, end_date, sgpa, credits, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        [i, `Semester ${i}`, status, '', '', null, null, notes]
-      );
-    }
-  } else {
-    await runSql(
-      `UPDATE semesters SET notes = 'Combined Sem 1–4 CGPA: 7.03'
-       WHERE id <= 4 AND sgpa IS NULL AND notes = 'Completed semester — optionally add your SGPA & credits.'`
-    );
-    await runSql(
-      `UPDATE semesters SET notes = 'Results yet to be declared.'
-       WHERE id = 5 AND sgpa IS NULL AND notes = 'Completed semester — optionally add your SGPA & credits.'`
-    );
-  }
-}

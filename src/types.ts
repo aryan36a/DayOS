@@ -8,12 +8,37 @@ export type PageKey =
   | 'goals'
   | 'expenses'
   | 'semesters'
-  | 'settings';
+  | 'settings'
+  | 'admin';
+
+export type UserRole = 'admin' | 'user';
+export type UserStatus = 'pending' | 'approved' | 'rejected' | 'suspended';
+
+export interface AuthUser {
+  id: number;
+  username: string;
+  displayName: string;
+  role: UserRole;
+  status: UserStatus;
+}
+
+export interface AdminUserRecord {
+  id: number;
+  username: string;
+  display_name: string;
+  role: UserRole;
+  status: UserStatus;
+  created_at: string;
+  approved_at: string;
+  last_login_at: string;
+}
 
 export interface AuthStatus {
   authenticated: boolean;
   setupRequired: boolean;
   authDisabled: boolean;
+  user: AuthUser | null;
+  pendingApprovalsCount?: number;
 }
 
 export interface AppSettings {

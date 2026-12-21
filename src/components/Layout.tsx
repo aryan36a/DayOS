@@ -10,15 +10,18 @@ import {
   Wallet,
   Layers,
   Settings,
+  ShieldCheck,
   LogOut,
   Upload,
 } from 'lucide-react';
-import type { AppSettings, PageKey, Semester } from '../types';
+import type { AppSettings, AuthUser, PageKey, Semester } from '../types';
 
 interface LayoutProps {
   page: PageKey;
   onNavigate: (page: PageKey) => void;
   settings: AppSettings;
+  currentUser: AuthUser | null;
+  pendingApprovalsCount?: number;
   semesters: Semester[];
   selectedSemesterId: number;
   onSelectSemester: (id: number) => void;
@@ -45,6 +48,8 @@ export function Layout({
   page,
   onNavigate,
   settings,
+  currentUser,
+  pendingApprovalsCount = 0,
   semesters,
   selectedSemesterId,
   onSelectSemester,
@@ -53,6 +58,11 @@ export function Layout({
   authDisabled,
   children,
 }: LayoutProps) {
+  const navItems =
+    currentUser?.role === 'admin'
+      ? [...NAV_ITEMS, { key: 'admin' as PageKey, label: 'Admin', icon: ShieldCheck }]
+      : NAV_ITEMS;
+
   return (
     <div className="flex min-h-screen flex-col bg-[#050506] text-zinc-100 pb-16 md:pb-0">
       {/* Sleek Top Navigation Bar (Linear / Vercel style) */}
@@ -71,7 +81,10 @@ export function Layout({
             </button>
             <span className="hidden h-4 w-px bg-white/[0.1] sm:block" />
             <span className="hidden rounded-md border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 font-mono text-[11px] text-zinc-400 sm:inline-block">
-              {settings.userName} • Sem {settings.activeSemester}/{settings.totalSemesters}
+              {settings.userName}
+              {currentUser?.username ? ` (@${currentUser.username})` : ''}
+              {currentUser?.role === 'admin' ? ' · Admin' : ''} • Sem {settings.activeSemester}/
+              {settings.totalSemesters}
             </span>
           </div>
 
@@ -112,7 +125,7 @@ export function Layout({
 
         {/* Desktop Hairline Sub-Nav */}
         <div className="mx-auto hidden max-w-7xl items-center gap-1 px-4 sm:px-6 md:flex">
-          {NAV_ITEMS.map((item) => {
+          {navItems.map((item) => {
             const Icon = item.icon;
             const active = page === item.key;
             return (
@@ -125,6 +138,11 @@ export function Layout({
               >
                 <Icon className="h-3.5 w-3.5" />
                 <span>{item.label}</span>
+                {item.key === 'admin' && pendingApprovalsCount > 0 && (
+                  <span className="rounded-full bg-amber-400 px-1.5 py-0.2 font-mono text-[10px] font-bold text-zinc-950">
+                    {pendingApprovalsCount}
+                  </span>
+                )}
                 {active && (
                   <span className="absolute inset-x-2 bottom-0 h-[1.5px] bg-zinc-100" />
                 )}
@@ -139,19 +157,22 @@ export function Layout({
 
       {/* Mobile Bottom Dock */}
       <nav className="fixed inset-x-0 bottom-0 z-40 flex items-center gap-1 overflow-x-auto border-t border-white/[0.08] bg-[#050506]/95 px-2 py-1.5 backdrop-blur-md md:hidden">
-        {NAV_ITEMS.map((item) => {
+        {navItems.map((item) => {
           const Icon = item.icon;
           const active = page === item.key;
           return (
             <button
               key={item.key}
               onClick={() => onNavigate(item.key)}
-              className={`flex shrink-0 flex-col items-center gap-0.5 rounded-lg px-2.5 py-1 text-[10px] font-medium whitespace-nowrap ${
+              className={`relative flex shrink-0 flex-col items-center gap-0.5 rounded-lg px-2.5 py-1 text-[10px] font-medium whitespace-nowrap ${
                 active ? 'text-zinc-100' : 'text-zinc-500'
               }`}
             >
               <Icon className="h-4 w-4" />
               <span>{item.label}</span>
+              {item.key === 'admin' && pendingApprovalsCount > 0 && (
+                <span className="absolute right-1 top-0.5 h-2 w-2 rounded-full bg-amber-400" />
+              )}
             </button>
           );
         })}

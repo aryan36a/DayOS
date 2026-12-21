@@ -25,6 +25,8 @@ const local = new DatabaseSync(localPath, { readOnly: true });
 
 const tables = [
   'app_settings',
+  'users',
+  'user_settings',
   'semesters',
   'subjects',
   'timetable_slots',
