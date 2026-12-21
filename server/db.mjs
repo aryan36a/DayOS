@@ -224,7 +224,7 @@ export async function seedUserDefaults(userId, displayName = 'Student', tx = nul
   }
 }
 
-const SCHEMA_VERSION = '3';
+const SCHEMA_VERSION = '4';
 
 export async function closeDb() {
   try {
@@ -353,6 +353,8 @@ export async function initSchema() {
       category TEXT NOT NULL DEFAULT 'College',
       semester_id INTEGER REFERENCES semesters(id) ON DELETE SET NULL,
       subject_id INTEGER REFERENCES subjects(id) ON DELETE SET NULL,
+      assignment_id INTEGER REFERENCES assignments(id) ON DELETE SET NULL,
+      resource_url TEXT DEFAULT '',
       completed INTEGER NOT NULL DEFAULT 0,
       completed_at TEXT DEFAULT '',
       created_at TEXT NOT NULL
@@ -461,6 +463,8 @@ export async function initSchema() {
       submission_url TEXT DEFAULT '',
       submitted_at TEXT DEFAULT '',
       notes TEXT DEFAULT '',
+      syllabus_ps TEXT DEFAULT '',
+      is_selected INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -513,12 +517,28 @@ export async function initSchema() {
   await migrateAttendanceLogs();
   await migrateToMultiUser();
   await migrateSlotInstructor();
+  await migrateAssignmentsAndTodos();
   await setSetting('schema_version', SCHEMA_VERSION);
 }
 
 async function migrateSlotInstructor() {
   if (!(await hasColumn('timetable_slots', 'instructor'))) {
     await execSql("ALTER TABLE timetable_slots ADD COLUMN instructor TEXT DEFAULT '';");
+  }
+}
+
+async function migrateAssignmentsAndTodos() {
+  if (!(await hasColumn('assignments', 'syllabus_ps'))) {
+    await execSql("ALTER TABLE assignments ADD COLUMN syllabus_ps TEXT DEFAULT '';");
+  }
+  if (!(await hasColumn('assignments', 'is_selected'))) {
+    await execSql('ALTER TABLE assignments ADD COLUMN is_selected INTEGER NOT NULL DEFAULT 1;');
+  }
+  if (!(await hasColumn('todos', 'assignment_id'))) {
+    await execSql('ALTER TABLE todos ADD COLUMN assignment_id INTEGER REFERENCES assignments(id) ON DELETE SET NULL;');
+  }
+  if (!(await hasColumn('todos', 'resource_url'))) {
+    await execSql("ALTER TABLE todos ADD COLUMN resource_url TEXT DEFAULT '';");
   }
 }
 

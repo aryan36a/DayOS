@@ -8,6 +8,8 @@ import {
   Search,
   AlertTriangle,
   Edit3,
+  ExternalLink,
+  BookOpen,
 } from 'lucide-react';
 import { api, todayISO } from '../lib/api';
 import { Modal } from './Modal';
@@ -98,6 +100,7 @@ export function TodosPage({ semesterId, refreshSignal, onDataChanged }: TodosPag
       priority: editing.priority,
       category: editing.category,
       subjectId: editing.subject_id,
+      resourceUrl: editing.resource_url || '',
     });
     setEditing(null);
     await load();
@@ -426,6 +429,11 @@ export function TodosPage({ semesterId, refreshSignal, onDataChanged }: TodosPag
                       >
                         {t.title}
                       </div>
+                      {t.notes && (
+                        <p className="mt-0.5 line-clamp-1 text-[11px] text-zinc-400">
+                          {t.notes}
+                        </p>
+                      )}
                       <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
                         <span className={`rounded border px-1.5 py-0.5 font-medium ${pInfo.badge}`}>
                           {pInfo.label}
@@ -437,6 +445,23 @@ export function TodosPage({ semesterId, refreshSignal, onDataChanged }: TodosPag
                           <span className="rounded border border-white/[0.07] px-1.5 py-0.5 font-mono text-zinc-300">
                             {t.subject_code || t.subject_name}
                           </span>
+                        )}
+                        {t.assignment_title && (
+                          <span className="inline-flex items-center gap-1 rounded border border-indigo-400/25 bg-indigo-500/10 px-1.5 py-0.5 text-indigo-300">
+                            <BookOpen className="h-2.5 w-2.5" />
+                            {t.assignment_title}
+                          </span>
+                        )}
+                        {t.resource_url && (
+                          <a
+                            href={t.resource_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 rounded border border-sky-500/25 bg-sky-500/10 px-1.5 py-0.5 text-sky-300 hover:bg-sky-500/20"
+                          >
+                            <ExternalLink className="h-2.5 w-2.5" />
+                            Resource
+                          </a>
                         )}
                         {t.due_date && (
                           <span
@@ -531,6 +556,18 @@ export function TodosPage({ semesterId, refreshSignal, onDataChanged }: TodosPag
                   ))}
                 </select>
               </div>
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                Resource URL
+              </label>
+              <input
+                type="url"
+                placeholder="https://..."
+                value={editing.resource_url || ''}
+                onChange={(e) => setEditing({ ...editing, resource_url: e.target.value })}
+                className="w-full rounded-lg border border-white/[0.09] bg-[#111115] px-3 py-2 text-xs text-zinc-100"
+              />
             </div>
             <div>
               <label className="mb-1 block text-[11px] font-medium text-zinc-400">Notes</label>

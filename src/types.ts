@@ -237,6 +237,9 @@ export interface TodoItem {
   category: string;
   semester_id: number | null;
   subject_id: number | null;
+  assignment_id?: number | null;
+  assignment_title?: string | null;
+  resource_url?: string;
   subject_name?: string | null;
   subject_code?: string | null;
   subject_color?: string | null;
@@ -348,6 +351,8 @@ export interface Assignment {
   submission_url: string;
   submitted_at: string;
   notes: string;
+  syllabus_ps?: string;
+  is_selected?: number;
   created_at: string;
   updated_at: string;
   subject_name: string;

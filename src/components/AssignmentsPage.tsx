@@ -20,6 +20,10 @@ import {
   HardDrive,
   ArrowRight,
   X,
+  ListPlus,
+  FileText,
+  CheckSquare,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { api, formatBytes, formatTime12, todayISO } from '../lib/api';
 import { Modal } from './Modal';
@@ -125,11 +129,36 @@ export function AssignmentsPage({
 
   // Shared subject filter / active subject in Explorer
   const [selectedSubjectId, setSelectedSubjectId] = useState<number | 'all'>('all');
+  const [selectionFilter, setSelectionFilter] = useState<'all' | 'selected' | 'unselected'>('all');
   const [statusFilter, setStatusFilter] = useState<
     'open' | AssignmentStatus | 'overdue' | 'all'
   >('open');
   const [groupBySubject, setGroupBySubject] = useState(true);
   const [search, setSearch] = useState('');
+
+  // Assignment Detail Modal (Full Syllabus PS)
+  const [detailAssignment, setDetailAssignment] = useState<Assignment | null>(null);
+
+  // Manage Faculty Selection Modal
+  const [showFacultyModal, setShowFacultyModal] = useState(false);
+  const [facultyDraftIds, setFacultyDraftIds] = useState<Set<number>>(new Set());
+  const [savingFaculty, setSavingFaculty] = useState(false);
+
+  // Add to To-Do Modal
+  const [todoTarget, setTodoTarget] = useState<Assignment | null>(null);
+  const [todoForm, setTodoForm] = useState({
+    subjectId: '',
+    title: '',
+    dueDate: today,
+    dueTime: '',
+    priority: 'medium' as AssignmentPriority,
+    category: 'Assignments',
+    resourceUrl: '',
+    notes: '',
+  });
+  const [todoFiles, setTodoFiles] = useState<File[]>([]);
+  const [savingTodo, setSavingTodo] = useState(false);
+  const [todoBanner, setTodoBanner] = useState('');
 
   // Filesystem navigation state
   const [fsSubjectId, setFsSubjectId] = useState<number | null>(null);
@@ -156,6 +185,8 @@ export function AssignmentsPage({
     obtainedMarks: '',
     submissionUrl: '',
     notes: '',
+    syllabusPs: '',
+    isSelected: true,
   });
   const [stagedFiles, setStagedFiles] = useState<File[]>([]);
   const [stagedKind, setStagedKind] = useState<SubjectFileKind>('brief');
@@ -236,6 +267,8 @@ export function AssignmentsPage({
       obtainedMarks: '',
       submissionUrl: '',
       notes: '',
+      syllabusPs: '',
+      isSelected: true,
     });
     setShowModal(true);
   }
@@ -258,6 +291,8 @@ export function AssignmentsPage({
         a.obtained_marks !== null && a.obtained_marks !== undefined ? String(a.obtained_marks) : '',
       submissionUrl: a.submission_url || '',
       notes: a.notes || '',
+      syllabusPs: a.syllabus_ps || '',
+      isSelected: (a.is_selected ?? 1) === 1,
     });
     setShowModal(true);
   }
@@ -281,6 +316,8 @@ export function AssignmentsPage({
         obtainedMarks: form.obtainedMarks === '' ? null : Number(form.obtainedMarks),
         submissionUrl: form.submissionUrl,
         notes: form.notes,
+        syllabusPs: form.syllabusPs,
+        isSelected: form.isSelected,
       };
 
       let saved: Assignment;
@@ -322,6 +359,96 @@ export function AssignmentsPage({
     await api.patch(`/api/assignments/${a.id}`, { status });
     await load();
     onDataChanged();
+  }
+
+  async function toggleFacultySelected(a: Assignment) {
+    const next = (a.is_selected ?? 1) === 1 ? false : true;
+    await api.patch(`/api/assignments/${a.id}`, { isSelected: next });
+    if (detailAssignment?.id === a.id) {
+      setDetailAssignment({ ...detailAssignment, is_selected: next ? 1 : 0 });
+    }
+    await load();
+    onDataChanged();
+  }
+
+  function openFacultyManager() {
+    setFacultyDraftIds(
+      new Set(assignments.filter((a) => (a.is_selected ?? 1) === 1).map((a) => a.id))
+    );
+    setShowFacultyModal(true);
+  }
+
+  async function saveFacultySelection() {
+    setSavingFaculty(true);
+    try {
+      await api.post('/api/assignments/bulk-select', {
+        semesterId,
+        selectedIds: Array.from(facultyDraftIds),
+        scopeIds: assignments.map((a) => a.id),
+      });
+      setShowFacultyModal(false);
+      await load();
+      onDataChanged();
+    } finally {
+      setSavingFaculty(false);
+    }
+  }
+
+  function openAddToTodoModal(a: Assignment) {
+    setTodoTarget(a);
+    setTodoFiles([]);
+    setTodoForm({
+      subjectId: String(a.subject_id),
+      title: a.title,
+      dueDate: a.due_date || today,
+      dueTime: a.due_time || '',
+      priority: a.priority || 'medium',
+      category: 'Assignments',
+      resourceUrl: a.submission_url || '',
+      notes: a.description || '',
+    });
+  }
+
+  async function submitAddToTodo(e: React.FormEvent) {
+    e.preventDefault();
+    if (!todoTarget || !todoForm.title.trim()) return;
+    setSavingTodo(true);
+    try {
+      await api.post('/api/todos', {
+        title: todoForm.title.trim(),
+        notes: todoForm.notes.trim(),
+        dueDate: todoForm.dueDate,
+        dueTime: todoForm.dueTime,
+        priority: todoForm.priority,
+        category: todoForm.category,
+        semesterId,
+        subjectId: todoForm.subjectId ? Number(todoForm.subjectId) : null,
+        assignmentId: todoTarget.id,
+        resourceUrl: todoForm.resourceUrl.trim(),
+      });
+
+      if (todoFiles.length > 0) {
+        const fd = new FormData();
+        fd.append('semesterId', String(semesterId));
+        fd.append('subjectId', todoForm.subjectId || String(todoTarget.subject_id));
+        fd.append('assignmentId', String(todoTarget.id));
+        fd.append('kind', 'resource');
+        for (const f of todoFiles) {
+          fd.append('files', f);
+        }
+        await api.upload('/api/files/upload', fd);
+      }
+
+      const addedTitle = todoForm.title.trim();
+      setTodoTarget(null);
+      setTodoFiles([]);
+      setTodoBanner(`Added "${addedTitle}" to your To-Do list.`);
+      setTimeout(() => setTodoBanner(''), 4000);
+      await load();
+      onDataChanged();
+    } finally {
+      setSavingTodo(false);
+    }
   }
 
   async function deleteAssignment(a: Assignment, deleteFiles = false) {
@@ -486,19 +613,21 @@ export function AssignmentsPage({
 
   // Computed KPIs
   const stats = useMemo(() => {
-    const openCount = assignments.filter(
+    const selectedPool = assignments.filter((a) => (a.is_selected ?? 1) === 1);
+    const activePool = selectedPool.length > 0 ? selectedPool : assignments;
+    const openCount = activePool.filter(
       (a) => a.status === 'pending' || a.status === 'in_progress'
     ).length;
-    const overdueCount = assignments.filter(
+    const overdueCount = activePool.filter(
       (a) =>
         (a.status === 'pending' || a.status === 'in_progress') &&
         Boolean(a.due_date) &&
         a.due_date < today
     ).length;
-    const completedCount = assignments.filter(
+    const completedCount = activePool.filter(
       (a) => a.status === 'submitted' || a.status === 'graded'
     ).length;
-    const graded = assignments.filter(
+    const graded = activePool.filter(
       (a) => a.obtained_marks !== null && a.obtained_marks !== undefined && a.max_marks
     );
     const totalObt = graded.reduce((acc, a) => acc + Number(a.obtained_marks), 0);
@@ -512,7 +641,7 @@ export function AssignmentsPage({
       2,
       '0'
     )}-${String(weekAhead.getDate()).padStart(2, '0')}`;
-    const dueSoonCount = assignments.filter(
+    const dueSoonCount = activePool.filter(
       (a) =>
         (a.status === 'pending' || a.status === 'in_progress') &&
         Boolean(a.due_date) &&
@@ -521,6 +650,7 @@ export function AssignmentsPage({
     ).length;
 
     return {
+      selectedCount: selectedPool.length,
       openCount,
       overdueCount,
       completedCount,
@@ -535,6 +665,9 @@ export function AssignmentsPage({
   const filteredAssignments = useMemo(() => {
     return assignments.filter((a) => {
       if (selectedSubjectId !== 'all' && a.subject_id !== selectedSubjectId) return false;
+      const isSel = (a.is_selected ?? 1) === 1;
+      if (selectionFilter === 'selected' && !isSel) return false;
+      if (selectionFilter === 'unselected' && isSel) return false;
       if (statusFilter === 'open' && a.status !== 'pending' && a.status !== 'in_progress') {
         return false;
       }
@@ -558,6 +691,7 @@ export function AssignmentsPage({
         if (
           !a.title.toLowerCase().includes(q) &&
           !(a.description || '').toLowerCase().includes(q) &&
+          !(a.syllabus_ps || '').toLowerCase().includes(q) &&
           !a.subject_name.toLowerCase().includes(q) &&
           !(a.subject_code || '').toLowerCase().includes(q) &&
           !fileHit
@@ -567,7 +701,7 @@ export function AssignmentsPage({
       }
       return true;
     });
-  }, [assignments, selectedSubjectId, statusFilter, search, today]);
+  }, [assignments, selectedSubjectId, selectionFilter, statusFilter, search, today]);
 
   // Subject-wise grouped view
   const groupedBySubject = useMemo(() => {
@@ -581,12 +715,12 @@ export function AssignmentsPage({
         subject: sub,
         items: filteredAssignments.filter((a) => a.subject_id === sub.id),
         allCount: assignments.filter((a) => a.subject_id === sub.id).length,
-        openCount: assignments.filter(
+        openCount: filteredAssignments.filter(
           (a) => a.subject_id === sub.id && (a.status === 'pending' || a.status === 'in_progress')
         ).length,
         fileCount: filesData.files.filter((f) => f.subject_id === sub.id).length,
       }))
-      .filter((g) => selectedSubjectId !== 'all' || g.items.length > 0 || !search.trim());
+      .filter((g) => g.items.length > 0 || (selectedSubjectId !== 'all' && !search.trim()));
   }, [subjects, selectedSubjectId, filteredAssignments, assignments, filesData.files, search]);
 
   // Filesystem computed children for current (fsSubjectId, fsFolderPath)
@@ -668,14 +802,16 @@ export function AssignmentsPage({
     const pr = PRIORITY_META[a.priority];
     const due = dueBadge(a.due_date, a.status, today);
     const hasMarks = a.obtained_marks !== null && a.obtained_marks !== undefined;
+    const isFacultySelected = (a.is_selected ?? 1) === 1;
+    const hasPs = Boolean(a.syllabus_ps || a.description);
 
     return (
       <div
         key={a.id}
-        className="rounded-lg border border-white/[0.07] bg-[#08080a] p-3.5 transition hover:border-white/[0.15]"
+        className="rounded-lg border border-white/[0.07] bg-[#08080a] p-3 transition hover:border-white/[0.16]"
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0 flex-1 space-y-1.5">
+          <div className="min-w-0 flex-1 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <button
                 onClick={() => cycleStatus(a)}
@@ -684,10 +820,26 @@ export function AssignmentsPage({
               >
                 {st.label}
               </button>
-              <span className="text-xs font-semibold text-zinc-100">{a.title}</span>
-              <span className="rounded border border-white/[0.08] bg-[#111115] px-1.5 py-0.5 text-[10px] text-zinc-400">
-                {a.assignment_type}
-              </span>
+              <button
+                type="button"
+                onClick={() => setDetailAssignment(a)}
+                className="text-left text-xs font-semibold text-zinc-100 hover:underline"
+                title="Click to view full problem statement"
+              >
+                {a.title}
+              </button>
+              <button
+                type="button"
+                onClick={() => toggleFacultySelected(a)}
+                title="Toggle whether your faculty selected this assignment"
+                className={`rounded border px-1.5 py-0.5 font-mono text-[10px] transition ${
+                  isFacultySelected
+                    ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
+                    : 'border-white/[0.08] bg-[#111115] text-zinc-500 hover:text-zinc-300'
+                }`}
+              >
+                {isFacultySelected ? '✓ Faculty Pick' : '+ Faculty Pick'}
+              </button>
               <span className={`rounded border px-1.5 py-0.5 text-[10px] ${pr.badge}`}>
                 {pr.label}
               </span>
@@ -703,10 +855,15 @@ export function AssignmentsPage({
             </div>
 
             {a.description && (
-              <p className="text-xs leading-relaxed text-zinc-400">{a.description}</p>
+              <p
+                onClick={() => setDetailAssignment(a)}
+                className="cursor-pointer line-clamp-1 text-[11px] text-zinc-400 hover:text-zinc-300"
+              >
+                {a.description}
+              </p>
             )}
 
-            <div className="flex flex-wrap items-center gap-3 font-mono text-[11px]">
+            <div className="flex flex-wrap items-center gap-3 font-mono text-[10px]">
               {due && (
                 <span className={`inline-flex items-center gap-1 ${due.tone}`}>
                   {due.text.startsWith('Overdue') ? (
@@ -748,7 +905,27 @@ export function AssignmentsPage({
             </div>
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1">
+            {hasPs && (
+              <button
+                type="button"
+                onClick={() => setDetailAssignment(a)}
+                title="View complete syllabus problem statement"
+                className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-[#111115] px-2 py-1 text-[11px] font-medium text-zinc-300 hover:border-white/25 hover:text-white"
+              >
+                <FileText className="h-3 w-3" />
+                PS
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => openAddToTodoModal(a)}
+              title="Add to To-Do list"
+              className="inline-flex items-center gap-1 rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-1 text-[11px] font-medium text-sky-300 hover:bg-sky-500/20"
+            >
+              <ListPlus className="h-3 w-3" />
+              To-Do
+            </button>
             <select
               value={a.status}
               onChange={(e) => setStatusDirect(a, e.target.value as AssignmentStatus)}
@@ -760,6 +937,13 @@ export function AssignmentsPage({
               <option value="submitted">Submitted</option>
               <option value="graded">Graded</option>
             </select>
+            <button
+              onClick={() => triggerQuickAttach(a, 'submission')}
+              title="Attach resource / solution file"
+              className="rounded p-1.5 text-zinc-500 hover:bg-white/[0.05] hover:text-zinc-200"
+            >
+              <Paperclip className="h-3.5 w-3.5" />
+            </button>
             <button
               onClick={() => openEditAssignment(a)}
               title="Edit assignment"
@@ -783,56 +967,43 @@ export function AssignmentsPage({
           </div>
         </div>
 
-        {/* Attached Files Strip */}
-        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-white/[0.06] pt-2.5">
-          {a.files.map((f) => (
-            <div
-              key={f.id}
-              className="flex items-center gap-1.5 rounded-md border border-white/[0.08] bg-[#111115] px-2 py-1 text-[11px]"
-            >
-              <FileTypeIcon file={f} />
-              <button
-                onClick={() => setPreviewFile(f)}
-                className="max-w-[170px] truncate font-medium text-zinc-200 hover:text-white"
-                title={`${f.original_name} (${formatBytes(f.size_bytes)})`}
+        {/* Attached Files Strip (shown only when files exist to avoid clutter) */}
+        {a.files.length > 0 && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-white/[0.06] pt-2">
+            {a.files.map((f) => (
+              <div
+                key={f.id}
+                className="flex items-center gap-1.5 rounded-md border border-white/[0.08] bg-[#111115] px-2 py-1 text-[11px]"
               >
-                {f.original_name}
-              </button>
-              <span className={`rounded border px-1 py-0.2 text-[9px] ${FILE_KIND_META[f.kind].badge}`}>
-                {f.kind}
-              </span>
-              <a
-                href={`/api/files/${f.id}/content?download=1`}
-                title="Download"
-                className="text-zinc-500 hover:text-zinc-200"
-              >
-                <Download className="h-3 w-3" />
-              </a>
-              <button
-                onClick={() => setDeleteTarget({ kind: 'file', file: f })}
-                title="Remove file"
-                className="text-zinc-600 hover:text-rose-400"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            </div>
-          ))}
-
-          <button
-            onClick={() => triggerQuickAttach(a, 'brief')}
-            className="inline-flex items-center gap-1 rounded-md border border-dashed border-white/[0.14] px-2 py-1 text-[11px] text-zinc-400 transition hover:border-white/30 hover:text-zinc-200"
-          >
-            <Paperclip className="h-3 w-3" />
-            Attach Doc
-          </button>
-          <button
-            onClick={() => triggerQuickAttach(a, 'submission')}
-            className="inline-flex items-center gap-1 rounded-md border border-dashed border-emerald-500/25 px-2 py-1 text-[11px] text-emerald-300/80 transition hover:border-emerald-400/50 hover:text-emerald-200"
-          >
-            <Upload className="h-3 w-3" />
-            Upload Solution
-          </button>
-        </div>
+                <FileTypeIcon file={f} />
+                <button
+                  onClick={() => setPreviewFile(f)}
+                  className="max-w-[170px] truncate font-medium text-zinc-200 hover:text-white"
+                  title={`${f.original_name} (${formatBytes(f.size_bytes)})`}
+                >
+                  {f.original_name}
+                </button>
+                <span className={`rounded border px-1 py-0.2 text-[9px] ${FILE_KIND_META[f.kind].badge}`}>
+                  {f.kind}
+                </span>
+                <a
+                  href={`/api/files/${f.id}/content?download=1`}
+                  title="Download"
+                  className="text-zinc-500 hover:text-zinc-200"
+                >
+                  <Download className="h-3 w-3" />
+                </a>
+                <button
+                  onClick={() => setDeleteTarget({ kind: 'file', file: f })}
+                  title="Remove file"
+                  className="text-zinc-600 hover:text-rose-400"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     );
   }
@@ -891,15 +1062,33 @@ export function AssignmentsPage({
           </div>
 
           <button
+            onClick={openFacultyManager}
+            disabled={assignments.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#111115] px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-white/25 disabled:opacity-40"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            Manage Faculty List ({stats.selectedCount})
+          </button>
+
+          <button
             onClick={() => openAddAssignment()}
             disabled={subjects.length === 0}
             className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white disabled:opacity-40"
           >
             <Plus className="h-3.5 w-3.5" />
-            Upload Assignment
+            Add Assignment
           </button>
         </div>
       </div>
+
+      {todoBanner && (
+        <div className="flex items-center justify-between rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-2 text-xs text-emerald-300">
+          <span>{todoBanner}</span>
+          <button onClick={() => setTodoBanner('')} className="text-emerald-200 hover:text-white">
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* KPI Strip */}
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -1006,7 +1195,31 @@ export function AssignmentsPage({
 
           {/* Filter + Search Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0b0b0e] px-4 py-3">
-            <div className="flex flex-wrap items-center gap-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-lg border border-white/[0.08] bg-[#111115] p-0.5 text-[11px]">
+                {(
+                  [
+                    { key: 'all', label: `All (${assignments.length})` },
+                    { key: 'selected', label: `Faculty Selected (${stats.selectedCount})` },
+                    { key: 'unselected', label: 'Unselected' },
+                  ] as const
+                ).map((s) => (
+                  <button
+                    key={s.key}
+                    onClick={() => setSelectionFilter(s.key)}
+                    className={`rounded-md px-2.5 py-1 font-medium transition ${
+                      selectionFilter === s.key
+                        ? 'bg-zinc-100 text-zinc-950'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+
+              <span className="hidden h-4 w-px bg-white/[0.08] sm:inline-block" />
+
               {(
                 [
                   { key: 'open', label: 'Open' },
@@ -1649,6 +1862,29 @@ export function AssignmentsPage({
             </div>
           </div>
 
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+              Complete Problem Statement (from Syllabus)
+            </label>
+            <textarea
+              rows={4}
+              placeholder="Detailed syllabus problem statement, objectives, tools & deliverables..."
+              value={form.syllabusPs}
+              onChange={(e) => setForm({ ...form, syllabusPs: e.target.value })}
+              className="w-full rounded-lg border border-white/[0.09] bg-[#111115] px-3 py-2 text-xs text-zinc-100"
+            />
+          </div>
+
+          <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-300">
+            <input
+              type="checkbox"
+              checked={form.isSelected}
+              onChange={(e) => setForm({ ...form, isSelected: e.target.checked })}
+              className="h-3.5 w-3.5 rounded border-white/20 bg-[#111115] accent-emerald-400"
+            />
+            Selected by Faculty (active lab assignment)
+          </label>
+
           {/* Attach Files Directly Inside Modal */}
           <div className="rounded-xl border border-dashed border-white/[0.15] bg-[#111115]/70 p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1885,6 +2121,465 @@ export function AssignmentsPage({
             </div>
           </form>
         )}
+      </Modal>
+
+      {/* Modal: Assignment Detail (Complete Syllabus Problem Statement) */}
+      <Modal
+        open={Boolean(detailAssignment)}
+        onClose={() => setDetailAssignment(null)}
+        title={detailAssignment?.title || 'Assignment Details'}
+        subtitle={
+          detailAssignment
+            ? `${detailAssignment.subject_code ? `${detailAssignment.subject_code} · ` : ''}${
+                detailAssignment.subject_name
+              } · ${detailAssignment.assignment_type}`
+            : ''
+        }
+        maxWidth="max-w-3xl"
+      >
+        {(() => {
+          const cur = detailAssignment
+            ? assignments.find((x) => x.id === detailAssignment.id) || detailAssignment
+            : null;
+          if (!cur) return null;
+          const isSel = (cur.is_selected ?? 1) === 1;
+          return (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] pb-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={`rounded border px-2 py-0.5 font-mono text-[10px] font-semibold ${STATUS_META[cur.status].badge}`}>
+                    {STATUS_META[cur.status].label}
+                  </span>
+                  <span className={`rounded border px-2 py-0.5 text-[10px] ${PRIORITY_META[cur.priority].badge}`}>
+                    {PRIORITY_META[cur.priority].label}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => toggleFacultySelected(cur)}
+                    className={`rounded border px-2 py-0.5 font-mono text-[10px] transition ${
+                      isSel
+                        ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
+                        : 'border-white/[0.08] bg-[#111115] text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {isSel ? '✓ Selected by Faculty' : '+ Mark Faculty Selected'}
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDetailAssignment(null);
+                      openAddToTodoModal(cur);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white"
+                  >
+                    <ListPlus className="h-3.5 w-3.5" />
+                    Add to To-Do List
+                  </button>
+                </div>
+              </div>
+
+              {/* Full Problem Statement from Syllabus */}
+              <div className="rounded-xl border border-white/[0.08] bg-[#111115] p-4">
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                    Syllabus Problem Statement (PS)
+                  </span>
+                  {cur.due_date && (
+                    <span className="font-mono text-[11px] text-zinc-400">
+                      Due: {cur.due_date}
+                    </span>
+                  )}
+                </div>
+                <div className="whitespace-pre-wrap text-xs leading-relaxed text-zinc-200">
+                  {cur.syllabus_ps || cur.description || 'No problem statement recorded yet.'}
+                </div>
+              </div>
+
+              {/* Attached Resources / Solutions */}
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                    Attached Resources & Solutions ({cur.files.length})
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => triggerQuickAttach(cur, 'resource')}
+                      className="inline-flex items-center gap-1 rounded-md border border-white/[0.1] bg-[#111115] px-2.5 py-1 text-[11px] text-zinc-200 hover:border-white/25"
+                    >
+                      <Paperclip className="h-3 w-3" />
+                      Add Resource
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => triggerQuickAttach(cur, 'submission')}
+                      className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] text-emerald-300 hover:bg-emerald-500/20"
+                    >
+                      <Upload className="h-3 w-3" />
+                      Upload Solution
+                    </button>
+                  </div>
+                </div>
+
+                {cur.files.length === 0 ? (
+                  <p className="rounded-lg border border-dashed border-white/[0.08] py-4 text-center text-[11px] text-zinc-500">
+                    No files attached yet.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-white/[0.06] overflow-hidden rounded-lg border border-white/[0.08] bg-[#08080a]">
+                    {cur.files.map((f) => (
+                      <div key={f.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <FileTypeIcon file={f} />
+                          <button
+                            onClick={() => setPreviewFile(f)}
+                            className="truncate font-medium text-zinc-100 hover:underline"
+                          >
+                            {f.original_name}
+                          </button>
+                          <span className={`rounded border px-1.5 py-0.2 text-[9px] ${FILE_KIND_META[f.kind].badge}`}>
+                            {f.kind}
+                          </span>
+                        </div>
+                        <a
+                          href={`/api/files/${f.id}/content?download=1`}
+                          className="rounded p-1 text-zinc-400 hover:text-zinc-100"
+                          title="Download"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                        </a>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+      </Modal>
+
+      {/* Modal: Add Lab / Assignment to To-Do List */}
+      <Modal
+        open={Boolean(todoTarget)}
+        onClose={() => setTodoTarget(null)}
+        title="Add Assignment to To-Do List"
+        subtitle="Customize the task title, completion date, priority, and attach links or resource files."
+        maxWidth="max-w-xl"
+      >
+        {todoTarget && (
+          <form onSubmit={submitAddToTodo} className="space-y-3.5">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-zinc-400">Subject *</label>
+                <select
+                  required
+                  value={todoForm.subjectId}
+                  onChange={(e) => setTodoForm({ ...todoForm, subjectId: e.target.value })}
+                  className="w-full rounded-lg border border-white/[0.09] bg-[#111115] px-2.5 py-2 text-xs text-zinc-100"
+                >
+                  {subjects.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.code ? `${s.code} - ` : ''}
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-zinc-400">Category</label>
+                <select
+                  value={todoForm.category}
+                  onChange={(e) => setTodoForm({ ...todoForm, category: e.target.value })}
+                  className="w-full rounded-lg border border-white/[0.09] bg-[#111115] px-2.5 py-2 text-xs text-zinc-100"
+                >
+                  <option value="Assignments">Assignments</option>
+                  <option value="College">College</option>
+                  <option value="Exams">Exams</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                To-Do Title (Editable) *
+              </label>
+              <input
+                type="text"
+                required
+                value={todoForm.title}
+                onChange={(e) => setTodoForm({ ...todoForm, title: e.target.value })}
+                className="w-full rounded-lg border border-white/[0.09] bg-[#111115] px-3 py-2 text-xs text-zinc-100"
+              />
+            </div>
+
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                  Completion Date
+                </label>
+                <input
+                  type="date"
+                  value={todoForm.dueDate}
+                  onChange={(e) => setTodoForm({ ...todoForm, dueDate: e.target.value })}
+                  className="w-full rounded-lg border border-white/[0.09] bg-[#111115] px-2.5 py-2 font-mono text-xs text-zinc-100"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                  Due Time
+                </label>
+                <input
+                  type="time"
+                  value={todoForm.dueTime}
+                  onChange={(e) => setTodoForm({ ...todoForm, dueTime: e.target.value })}
+                  className="w-full rounded-lg border border-white/[0.09] bg-[#111115] px-2.5 py-2 font-mono text-xs text-zinc-100"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-zinc-400">Priority</label>
+                <select
+                  value={todoForm.priority}
+                  onChange={(e) =>
+                    setTodoForm({ ...todoForm, priority: e.target.value as AssignmentPriority })
+                  }
+                  className="w-full rounded-lg border border-white/[0.09] bg-[#111115] px-2.5 py-2 text-xs text-zinc-100"
+                >
+                  <option value="urgent">Urgent</option>
+                  <option value="high">High</option>
+                  <option value="medium">Medium</option>
+                  <option value="low">Low</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                Resource Link (Dataset, Colab, GitHub, Drive URL)
+              </label>
+              <input
+                type="url"
+                placeholder="https://..."
+                value={todoForm.resourceUrl}
+                onChange={(e) => setTodoForm({ ...todoForm, resourceUrl: e.target.value })}
+                className="w-full rounded-lg border border-white/[0.09] bg-[#111115] px-3 py-2 text-xs text-zinc-100"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                Notes / Deliverable Checklist
+              </label>
+              <textarea
+                rows={2}
+                value={todoForm.notes}
+                onChange={(e) => setTodoForm({ ...todoForm, notes: e.target.value })}
+                placeholder="Steps, dataset notes, submission details..."
+                className="w-full rounded-lg border border-white/[0.09] bg-[#111115] px-3 py-2 text-xs text-zinc-100"
+              />
+            </div>
+
+            {/* Optional resource files */}
+            <div className="rounded-xl border border-dashed border-white/[0.15] bg-[#111115]/60 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[11px] text-zinc-400">
+                  Attach extra resource files (saved under this assignment)
+                </div>
+                <label className="cursor-pointer rounded-lg border border-white/[0.12] bg-white/[0.06] px-2.5 py-1 text-[11px] font-medium text-zinc-100 hover:bg-white/[0.12]">
+                  Add Resource Files
+                  <input
+                    type="file"
+                    multiple
+                    onChange={(e) => {
+                      const files = Array.from(e.target.files || []);
+                      if (files.length) setTodoFiles((prev) => [...prev, ...files]);
+                      e.target.value = '';
+                    }}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+              {todoFiles.length > 0 && (
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {todoFiles.map((f, idx) => (
+                    <span
+                      key={`${f.name}-${idx}`}
+                      className="inline-flex items-center gap-1.5 rounded border border-white/[0.08] bg-[#0b0b0e] px-2 py-0.5 text-[11px] text-zinc-200"
+                    >
+                      <Paperclip className="h-3 w-3 text-zinc-400" />
+                      <span className="max-w-[180px] truncate">{f.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => setTodoFiles((prev) => prev.filter((_, i) => i !== idx))}
+                        className="text-zinc-500 hover:text-rose-400"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setTodoTarget(null)}
+                className="rounded-lg px-3 py-1.5 text-xs text-zinc-400 hover:bg-white/[0.05]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingTodo}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white disabled:opacity-40"
+              >
+                <CheckSquare className="h-3.5 w-3.5" />
+                {savingTodo ? 'Adding...' : 'Add to To-Do List'}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* Modal: Manage Faculty-Selected Assignments */}
+      <Modal
+        open={showFacultyModal}
+        onClose={() => setShowFacultyModal(false)}
+        title="Manage Faculty-Selected Assignments"
+        subtitle="Check only the lab experiments / assignments your faculty selected for this semester."
+        maxWidth="max-w-3xl"
+      >
+        <div className="space-y-4">
+          <div className="max-h-[60vh] space-y-4 overflow-y-auto pr-1">
+            {subjects
+              .map((sub) => ({
+                subject: sub,
+                items: assignments.filter((a) => a.subject_id === sub.id),
+              }))
+              .filter((g) => g.items.length > 0)
+              .map(({ subject, items }) => {
+                const selectedInSub = items.filter((i) => facultyDraftIds.has(i.id)).length;
+                return (
+                  <div
+                    key={subject.id}
+                    className="rounded-xl border border-white/[0.08] bg-[#111115] p-3.5"
+                  >
+                    <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] pb-2">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="h-2.5 w-2.5 rounded-full"
+                          style={{ backgroundColor: subject.color }}
+                        />
+                        <span className="text-xs font-semibold text-zinc-100">
+                          {subject.code ? `${subject.code} · ` : ''}
+                          {subject.name}
+                        </span>
+                        <span className="font-mono text-[10px] text-zinc-500">
+                          {selectedInSub}/{items.length} selected
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFacultyDraftIds((prev) => {
+                              const next = new Set(prev);
+                              items.forEach((i) => next.add(i.id));
+                              return next;
+                            })
+                          }
+                          className="text-zinc-400 hover:text-zinc-100"
+                        >
+                          Select all
+                        </button>
+                        <span className="text-zinc-700">·</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFacultyDraftIds((prev) => {
+                              const next = new Set(prev);
+                              items.forEach((i) => next.delete(i.id));
+                              return next;
+                            })
+                          }
+                          className="text-zinc-400 hover:text-zinc-100"
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      {items.map((item) => {
+                        const checked = facultyDraftIds.has(item.id);
+                        return (
+                          <label
+                            key={item.id}
+                            className={`flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2 text-xs transition ${
+                              checked
+                                ? 'border-emerald-500/30 bg-emerald-500/[0.07] text-zinc-100'
+                                : 'border-white/[0.05] bg-[#0b0b0e] text-zinc-400 hover:border-white/15'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) =>
+                                setFacultyDraftIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (e.target.checked) next.add(item.id);
+                                  else next.delete(item.id);
+                                  return next;
+                                })
+                              }
+                              className="mt-0.5 h-3.5 w-3.5 rounded border-white/20 bg-[#0b0b0e] accent-emerald-400"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="font-medium">{item.title}</div>
+                              {item.description && (
+                                <div className="mt-0.5 line-clamp-1 text-[11px] text-zinc-500">
+                                  {item.description}
+                                </div>
+                              )}
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+          </div>
+
+          <div className="flex items-center justify-between border-t border-white/[0.08] pt-3">
+            <span className="font-mono text-xs text-zinc-400">
+              {facultyDraftIds.size} of {assignments.length} selected
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowFacultyModal(false)}
+                className="rounded-lg px-3 py-1.5 text-xs text-zinc-400 hover:bg-white/[0.05]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingFaculty}
+                onClick={saveFacultySelection}
+                className="rounded-lg bg-zinc-100 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white disabled:opacity-40"
+              >
+                {savingFaculty ? 'Saving...' : 'Save Faculty List'}
+              </button>
+            </div>
+          </div>
+        </div>
       </Modal>
 
       {/* Modal: File Preview */}

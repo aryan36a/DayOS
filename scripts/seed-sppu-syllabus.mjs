@@ -974,6 +974,29 @@ function sanitizeSegment(str, fallback = 'item') {
   return cleaned.slice(0, 64) || fallback;
 }
 
+function buildLabProblemStatement(spec, practical, idx) {
+  return [
+    `Course: ${spec.courseCode} — ${spec.title} (${spec.semester})`,
+    `Evaluation: ${spec.examScheme}`,
+    '',
+    `Experiment / Assignment #${idx + 1}: ${practical.title}`,
+    '',
+    'Problem Statement:',
+    practical.detail,
+    '',
+    'Course Objectives:',
+    ...spec.objectives.map((o) => `• ${o}`),
+    '',
+    'Expected Course Outcomes:',
+    ...spec.outcomes.map((o) => `• ${o}`),
+    '',
+    'Deliverables & Guidelines:',
+    '• Problem definition, theoretical background, algorithm/architecture or circuit/UML diagram.',
+    '• Clean implementation/observations, test cases or metric evaluation (screenshots/plots/tables).',
+    '• Conclusion and timely Term Work submission.',
+  ].join('\n');
+}
+
 const allSubjects = await queryAll(
   `SELECT sub.*, sem.sem_number
    FROM subjects sub
@@ -983,6 +1006,7 @@ const allSubjects = await queryAll(
 
 let foldersCreated = 0;
 let filesUpserted = 0;
+let labAssignmentsUpserted = 0;
 const now = new Date().toISOString();
 
 for (const sub of allSubjects) {
@@ -1056,7 +1080,36 @@ for (const sub of allSubjects) {
   }
 
   filesUpserted++;
+
+  // Seed all syllabus lab/practical assignments (initially unselected so user picks faculty-assigned ones)
+  if (Array.isArray(spec.practicals) && spec.practicals.length > 0) {
+    for (let pIdx = 0; pIdx < spec.practicals.length; pIdx++) {
+      const p = spec.practicals[pIdx];
+      const fullPs = buildLabProblemStatement(spec, p, pIdx);
+      const existingAsg = await queryGet(
+        `SELECT id FROM assignments WHERE user_id = ? AND semester_id = ? AND subject_id = ? AND title = ?`,
+        [sub.user_id, sub.semester_id, sub.id, p.title]
+      );
+      if (existingAsg) {
+        await runSql(
+          `UPDATE assignments SET description = ?, syllabus_ps = ?, updated_at = ? WHERE id = ?`,
+          [p.detail, fullPs, now, existingAsg.id]
+        );
+      } else {
+        await runSql(
+          `INSERT INTO assignments
+           (user_id, semester_id, subject_id, title, description, assignment_type, status, priority, due_date, due_time,
+            max_marks, obtained_marks, submission_url, submitted_at, notes, syllabus_ps, is_selected, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 'Lab Manual', 'pending', 'medium', '', '', NULL, NULL, '', '', ?, ?, 0, ?, ?)`,
+          [sub.user_id, sub.semester_id, sub.id, p.title, p.detail, `${spec.courseCode} · SPPU Syllabus`, fullPs, now, now]
+        );
+      }
+      labAssignmentsUpserted++;
+    }
+  }
 }
 
-console.log(`Scaffolded ${foldersCreated} resource folder(s) and uploaded/updated ${filesUpserted} syllabus file(s).`);
+console.log(
+  `Scaffolded ${foldersCreated} resource folder(s), uploaded/updated ${filesUpserted} syllabus file(s), and seeded/updated ${labAssignmentsUpserted} lab assignment(s).`
+);
 await closeDb();

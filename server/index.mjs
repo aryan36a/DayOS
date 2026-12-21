@@ -1692,9 +1692,11 @@ app.delete('/api/attendance/:id', async (req, res) => {
 app.get('/api/todos', async (req, res) => {
   const userId = req.user.id;
   const rows = await queryAll(
-    `SELECT t.*, s.name as subject_name, s.code as subject_code, s.color as subject_color
+    `SELECT t.*, s.name as subject_name, s.code as subject_code, s.color as subject_color,
+            a.title as assignment_title
      FROM todos t
      LEFT JOIN subjects s ON s.id = t.subject_id AND s.user_id = t.user_id
+     LEFT JOIN assignments a ON a.id = t.assignment_id AND a.user_id = t.user_id
      WHERE t.user_id = ?
      ORDER BY t.completed ASC,
        CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END ASC,
@@ -1716,6 +1718,8 @@ app.post('/api/todos', async (req, res) => {
     category = 'College',
     semesterId = null,
     subjectId = null,
+    assignmentId = null,
+    resourceUrl = '',
   } = req.body || {};
   if (!title || !String(title).trim()) {
     return res.status(400).json({ error: 'Task title is required' });
@@ -1725,10 +1729,17 @@ app.post('/api/todos', async (req, res) => {
     const sub = await verifyUserSubject(userId, subjectId);
     if (!sub) return res.status(404).json({ error: 'Subject not found' });
   }
+  if (assignmentId) {
+    const asg = await queryGet('SELECT id FROM assignments WHERE id = ? AND user_id = ?', [
+      Number(assignmentId),
+      userId,
+    ]);
+    if (!asg) return res.status(404).json({ error: 'Assignment not found' });
+  }
 
   const info = await runSql(
-    `INSERT INTO todos (user_id, title, notes, due_date, due_time, priority, category, semester_id, subject_id, completed, completed_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?)`,
+    `INSERT INTO todos (user_id, title, notes, due_date, due_time, priority, category, semester_id, subject_id, assignment_id, resource_url, completed, completed_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?)`,
     [
       userId,
       String(title).trim(),
@@ -1739,6 +1750,8 @@ app.post('/api/todos', async (req, res) => {
       category,
       sem ? sem.id : null,
       subjectId ? Number(subjectId) : null,
+      assignmentId ? Number(assignmentId) : null,
+      String(resourceUrl || '').trim(),
       new Date().toISOString(),
     ]
   );
@@ -1750,7 +1763,19 @@ app.patch('/api/todos/:id', async (req, res) => {
   const id = Number(req.params.id);
   const existing = await queryGet('SELECT * FROM todos WHERE id = ? AND user_id = ?', [id, userId]);
   if (!existing) return res.status(404).json({ error: 'Task not found' });
-  const { title, notes, dueDate, dueTime, priority, category, semesterId, subjectId, completed } = req.body || {};
+  const {
+    title,
+    notes,
+    dueDate,
+    dueTime,
+    priority,
+    category,
+    semesterId,
+    subjectId,
+    assignmentId,
+    resourceUrl,
+    completed,
+  } = req.body || {};
   const nextCompleted = completed !== undefined ? (completed ? 1 : 0) : existing.completed;
   const nextCompletedAt =
     completed !== undefined ? (completed ? new Date().toISOString() : '') : existing.completed_at;
@@ -1772,7 +1797,7 @@ app.patch('/api/todos/:id', async (req, res) => {
   await runSql(
     `UPDATE todos
      SET title = ?, notes = ?, due_date = ?, due_time = ?, priority = ?, category = ?,
-         semester_id = ?, subject_id = ?, completed = ?, completed_at = ?
+         semester_id = ?, subject_id = ?, assignment_id = ?, resource_url = ?, completed = ?, completed_at = ?
      WHERE id = ? AND user_id = ?`,
     [
       title ?? existing.title,
@@ -1783,6 +1808,8 @@ app.patch('/api/todos/:id', async (req, res) => {
       category ?? existing.category,
       nextSemId,
       subjectId !== undefined ? (subjectId ? Number(subjectId) : null) : existing.subject_id,
+      assignmentId !== undefined ? (assignmentId ? Number(assignmentId) : null) : existing.assignment_id,
+      resourceUrl !== undefined ? String(resourceUrl).trim() : (existing.resource_url || ''),
       nextCompleted,
       nextCompletedAt,
       id,
@@ -2778,6 +2805,8 @@ app.post('/api/assignments', async (req, res) => {
     obtainedMarks = null,
     submissionUrl = '',
     notes = '',
+    syllabusPs = '',
+    isSelected = true,
     createFolder = true,
   } = req.body || {};
 
@@ -2798,8 +2827,8 @@ app.post('/api/assignments', async (req, res) => {
   const info = await runSql(
     `INSERT INTO assignments
      (user_id, semester_id, subject_id, title, description, assignment_type, status, priority, due_date, due_time,
-      max_marks, obtained_marks, submission_url, submitted_at, notes, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      max_marks, obtained_marks, submission_url, submitted_at, notes, syllabus_ps, is_selected, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       userId,
       sem.id,
@@ -2816,6 +2845,8 @@ app.post('/api/assignments', async (req, res) => {
       String(submissionUrl || '').trim(),
       submittedAt,
       String(notes || '').trim(),
+      String(syllabusPs || '').trim(),
+      isSelected ? 1 : 0,
       now,
       now,
     ]
@@ -2858,6 +2889,8 @@ app.patch('/api/assignments/:id', async (req, res) => {
     obtainedMarks,
     submissionUrl,
     notes,
+    syllabusPs,
+    isSelected,
   } = req.body || {};
 
   if (subjectId !== undefined) {
@@ -2884,7 +2917,7 @@ app.patch('/api/assignments/:id', async (req, res) => {
     `UPDATE assignments
      SET subject_id = ?, title = ?, description = ?, assignment_type = ?, status = ?, priority = ?,
          due_date = ?, due_time = ?, max_marks = ?, obtained_marks = ?, submission_url = ?,
-         submitted_at = ?, notes = ?, updated_at = ?
+         submitted_at = ?, notes = ?, syllabus_ps = ?, is_selected = ?, updated_at = ?
      WHERE id = ? AND user_id = ?`,
     [
       subjectId !== undefined ? Number(subjectId) : existing.subject_id,
@@ -2908,6 +2941,8 @@ app.patch('/api/assignments/:id', async (req, res) => {
       submissionUrl !== undefined ? String(submissionUrl) : existing.submission_url,
       nextSubmittedAt,
       notes !== undefined ? String(notes) : existing.notes,
+      syllabusPs !== undefined ? String(syllabusPs) : (existing.syllabus_ps || ''),
+      isSelected !== undefined ? (isSelected ? 1 : 0) : (existing.is_selected ?? 1),
       now,
       id,
       userId,
@@ -2915,6 +2950,31 @@ app.patch('/api/assignments/:id', async (req, res) => {
   );
 
   res.json(await fetchAssignmentById(id, userId));
+});
+
+app.post('/api/assignments/bulk-select', async (req, res) => {
+  const userId = req.user.id;
+  const { semesterId, selectedIds = [], scopeIds = [] } = req.body || {};
+  const sem = await resolveUserSemester(userId, semesterId);
+  if (!sem) return res.status(404).json({ error: 'Semester not found' });
+  const selectedSet = new Set(Array.isArray(selectedIds) ? selectedIds.map(Number) : []);
+  const scopeSet = new Set(Array.isArray(scopeIds) ? scopeIds.map(Number) : []);
+  if (scopeSet.size === 0) return res.json({ ok: true, updated: 0 });
+
+  const now = new Date().toISOString();
+  let updated = 0;
+  await withTransaction(async (tx) => {
+    for (const id of scopeSet) {
+      const val = selectedSet.has(id) ? 1 : 0;
+      const r = await runSql(
+        'UPDATE assignments SET is_selected = ?, updated_at = ? WHERE id = ? AND user_id = ? AND semester_id = ?',
+        [val, now, id, userId, sem.id],
+        tx
+      );
+      updated += r.changes;
+    }
+  });
+  res.json({ ok: true, updated });
 });
 
 app.delete('/api/assignments/:id', async (req, res) => {
@@ -3556,8 +3616,8 @@ app.post('/api/import', async (req, res) => {
       const mappedSem = r.semester_id ? semMap.get(r.semester_id) ?? null : null;
       const mappedSub = r.subject_id ? subMap.get(r.subject_id) ?? null : null;
       await runSql(
-        'INSERT INTO todos (user_id, title, notes, due_date, due_time, priority, category, semester_id, subject_id, completed, completed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        [userId, r.title, r.notes || '', r.due_date || '', r.due_time || '', r.priority || 'medium', r.category || 'College', mappedSem, mappedSub, r.completed || 0, r.completed_at || '', r.created_at || new Date().toISOString()],
+        'INSERT INTO todos (user_id, title, notes, due_date, due_time, priority, category, semester_id, subject_id, resource_url, completed, completed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [userId, r.title, r.notes || '', r.due_date || '', r.due_time || '', r.priority || 'medium', r.category || 'College', mappedSem, mappedSub, r.resource_url || '', r.completed || 0, r.completed_at || '', r.created_at || new Date().toISOString()],
         tx
       );
     }
@@ -3630,8 +3690,8 @@ app.post('/api/import', async (req, res) => {
       const mappedSub = subMap.get(r.subject_id);
       if (!mappedSem || !mappedSub) continue;
       const info = await runSql(
-        `INSERT INTO assignments (user_id, semester_id, subject_id, title, description, assignment_type, status, priority, due_date, due_time, max_marks, obtained_marks, submission_url, submitted_at, notes, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO assignments (user_id, semester_id, subject_id, title, description, assignment_type, status, priority, due_date, due_time, max_marks, obtained_marks, submission_url, submitted_at, notes, syllabus_ps, is_selected, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           userId,
           mappedSem,
@@ -3648,6 +3708,8 @@ app.post('/api/import', async (req, res) => {
           r.submission_url || '',
           r.submitted_at || '',
           r.notes || '',
+          r.syllabus_ps || '',
+          r.is_selected ?? 1,
           r.created_at || new Date().toISOString(),
           r.updated_at || new Date().toISOString(),
         ],
@@ -3796,9 +3858,11 @@ app.get('/api/overview', async (req, res) => {
         )
       : Promise.resolve([]),
     queryAll(
-      `SELECT t.*, s.name as subject_name, s.code as subject_code, s.color as subject_color
+      `SELECT t.*, s.name as subject_name, s.code as subject_code, s.color as subject_color,
+              a.title as assignment_title
        FROM todos t
        LEFT JOIN subjects s ON s.id = t.subject_id AND s.user_id = t.user_id
+       LEFT JOIN assignments a ON a.id = t.assignment_id AND a.user_id = t.user_id
        WHERE t.user_id = ?
        ORDER BY t.completed ASC,
          CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END ASC,
