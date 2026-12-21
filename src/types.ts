@@ -112,6 +112,7 @@ export interface TimetableSlot {
   end_time: string;
   slot_type: 'Lecture' | 'Lab' | 'Tutorial' | string;
   room: string;
+  instructor: string;
   subject_name: string;
   subject_code: string;
   subject_color: string;

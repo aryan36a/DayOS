@@ -109,8 +109,8 @@ export function TimetableUploadModal({
       return;
     }
     setError('');
-    setRows((prev) => [...prev, { ...draft, name: draft.name.trim(), code: draft.code.trim() }]);
-    setDraft((d) => ({ ...d, startTime: d.endTime, endTime: '11:00', name: '', code: '', room: '' }));
+    setRows((prev) => [...prev, { ...draft, name: draft.name.trim(), code: draft.code.trim(), instructor: draft.instructor.trim() }]);
+    setDraft((d) => ({ ...d, startTime: d.endTime, endTime: '11:00', name: '', code: '', room: '', instructor: '' }));
   }
 
   function updateRow(idx: number, patch: Partial<ParsedTimetableRow>) {
@@ -371,6 +371,7 @@ export function TimetableUploadModal({
                     <th className="px-2.5 py-2">Subject</th>
                     <th className="px-2.5 py-2">Type</th>
                     <th className="px-2.5 py-2">Room</th>
+                    <th className="px-2.5 py-2">Faculty</th>
                     <th className="px-2.5 py-2"></th>
                   </tr>
                 </thead>
@@ -439,6 +440,15 @@ export function TimetableUploadModal({
                           value={r.room}
                           onChange={(e) => updateRow(idx, { room: e.target.value })}
                           className="w-20 rounded border border-white/[0.08] bg-[#111115] px-1.5 py-1 text-xs"
+                        />
+                      </td>
+                      <td className="px-2 py-1.5">
+                        <input
+                          type="text"
+                          value={r.instructor}
+                          placeholder="Optional"
+                          onChange={(e) => updateRow(idx, { instructor: e.target.value })}
+                          className="w-36 rounded border border-white/[0.08] bg-[#111115] px-1.5 py-1 text-xs"
                         />
                       </td>
                       <td className="px-2 py-1.5 text-right">

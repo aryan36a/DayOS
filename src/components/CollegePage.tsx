@@ -17,6 +17,7 @@ import {
   Umbrella,
   MessageSquareWarning,
   Download,
+  User,
 } from 'lucide-react';
 import { api, DAY_NAMES, DAY_SHORT, formatTime12, todayISO } from '../lib/api';
 import { ProgressRing } from './ProgressRing';
@@ -123,6 +124,7 @@ export function CollegePage({
     endTime: '10:00',
     slotType: 'Lecture',
     room: '',
+    instructor: '',
   });
 
   // Extra Lecture Modal
@@ -310,6 +312,7 @@ export function CollegePage({
       semesterId,
       subjectId: Number(slotForm.subjectId),
     });
+    setSlotForm((f) => ({ ...f, room: '', instructor: '' }));
     setShowSlotModal(false);
     await loadAll();
     onDataChanged();
@@ -667,6 +670,12 @@ export function CollegePage({
                               {item.room}
                             </span>
                           )}
+                          {item.instructor && (
+                            <span className="inline-flex items-center gap-1 font-sans text-zinc-400">
+                              <User className="h-3 w-3 text-zinc-500" />
+                              {item.instructor}
+                            </span>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -909,6 +918,15 @@ export function CollegePage({
                                   {item.endTime ? `–${item.endTime}` : ''}
                                   {item.room ? ` · ${item.room}` : ''}
                                 </div>
+                                {item.instructor && (
+                                  <div
+                                    className="mt-1 flex items-center gap-1 truncate text-[10px] text-zinc-400"
+                                    title={item.instructor}
+                                  >
+                                    <User className="h-2.5 w-2.5 shrink-0 text-zinc-500" />
+                                    <span className="truncate">{item.instructor}</span>
+                                  </div>
+                                )}
 
                                 {eff === 'missed' && (
                                   <button
@@ -1086,6 +1104,7 @@ export function CollegePage({
                   if (colIdx < 0 || startIdx < 0 || endIdx <= startIdx) return null;
 
                   const isLab = slot.slot_type.toLowerCase() === 'lab';
+                  const faculty = slot.instructor || slot.subject_instructor;
                   return (
                     <div
                       key={slot.id}
@@ -1120,6 +1139,16 @@ export function CollegePage({
                         <div className="my-1 line-clamp-2 text-[11px] font-medium leading-snug text-zinc-100">
                           {slot.subject_name}
                         </div>
+
+                        {faculty && (
+                          <div
+                            className="mb-1 flex items-center gap-1 truncate text-[10px] text-zinc-400"
+                            title={faculty}
+                          >
+                            <User className="h-2.5 w-2.5 shrink-0 text-zinc-500" />
+                            <span className="truncate">{faculty}</span>
+                          </div>
+                        )}
 
                         <div className="flex items-center justify-between gap-1 font-mono text-[9px] text-zinc-500">
                           <span className="truncate">
@@ -1175,6 +1204,12 @@ export function CollegePage({
                                   {formatTime12(slot.start_time)}–{formatTime12(slot.end_time)} · {slot.slot_type}
                                   {slot.room ? ` · ${slot.room}` : ''}
                                 </div>
+                                {(slot.instructor || slot.subject_instructor) && (
+                                  <div className="mt-0.5 flex items-center gap-1 text-[11px] text-zinc-400">
+                                    <User className="h-3 w-3 shrink-0 text-zinc-500" />
+                                    <span>{slot.instructor || slot.subject_instructor}</span>
+                                  </div>
+                                )}
                               </div>
                             </div>
                             <button
@@ -1859,6 +1894,18 @@ export function CollegePage({
                 className="w-full rounded-lg border border-white/[0.09] bg-[#111115] px-3 py-2 text-xs text-zinc-100"
               />
             </div>
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+              Faculty / Instructor (optional)
+            </label>
+            <input
+              type="text"
+              placeholder="Uses subject professor if blank"
+              value={slotForm.instructor}
+              onChange={(e) => setSlotForm({ ...slotForm, instructor: e.target.value })}
+              className="w-full rounded-lg border border-white/[0.09] bg-[#111115] px-3 py-2 text-xs text-zinc-100"
+            />
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <button

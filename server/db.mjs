@@ -224,7 +224,7 @@ export async function seedUserDefaults(userId, displayName = 'Student', tx = nul
   }
 }
 
-const SCHEMA_VERSION = '2';
+const SCHEMA_VERSION = '3';
 
 export async function closeDb() {
   try {
@@ -316,7 +316,8 @@ export async function initSchema() {
       start_time TEXT NOT NULL,
       end_time TEXT NOT NULL,
       slot_type TEXT NOT NULL DEFAULT 'Lecture',
-      room TEXT DEFAULT ''
+      room TEXT DEFAULT '',
+      instructor TEXT DEFAULT ''
     );
 
     CREATE TABLE IF NOT EXISTS attendance_logs (
@@ -511,7 +512,14 @@ export async function initSchema() {
 
   await migrateAttendanceLogs();
   await migrateToMultiUser();
+  await migrateSlotInstructor();
   await setSetting('schema_version', SCHEMA_VERSION);
+}
+
+async function migrateSlotInstructor() {
+  if (!(await hasColumn('timetable_slots', 'instructor'))) {
+    await execSql("ALTER TABLE timetable_slots ADD COLUMN instructor TEXT DEFAULT '';");
+  }
 }
 
 async function hasColumn(tableName, columnName) {

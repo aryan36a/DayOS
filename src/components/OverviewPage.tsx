@@ -16,6 +16,7 @@ import {
   Sun,
   FolderOpen,
   Paperclip,
+  User,
 } from 'lucide-react';
 import { api, currentMonthISO, formatINR, formatTime12, todayISO } from '../lib/api';
 import { ProgressRing } from './ProgressRing';
@@ -409,6 +410,12 @@ export function OverviewPage({
                           {item.endTime ? `–${formatTime12(item.endTime)}` : ''} · {item.slotType}
                           {item.room ? ` · ${item.room}` : ''}
                         </div>
+                        {item.instructor && (
+                          <div className="mt-0.5 flex items-center gap-1 text-[11px] text-zinc-400">
+                            <User className="h-3 w-3 shrink-0 text-zinc-500" />
+                            <span>{item.instructor}</span>
+                          </div>
+                        )}
                       </div>
                     </div>
 
