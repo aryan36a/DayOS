@@ -3,6 +3,23 @@ import { getSetting, queryGet, runSql, seedUserDefaults } from './db.mjs';
 
 const COOKIE_NAME = 'dayos_session';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const USER_CACHE_TTL_MS = 5000;
+
+let cachedUsersExist = null;
+let cachedSessionSecret = null;
+const userAuthCache = new Map();
+
+export function invalidateUsersExistCache() {
+  cachedUsersExist = null;
+}
+
+export function invalidateUserAuthCache(userId) {
+  if (userId !== undefined && userId !== null) {
+    userAuthCache.delete(Number(userId));
+  } else {
+    userAuthCache.clear();
+  }
+}
 
 // Sliding-window brute-force protection for login/register
 const authAttempts = new Map();
@@ -67,8 +84,11 @@ export function isAuthDisabled() {
 }
 
 export async function hasAnyUsers() {
+  if (cachedUsersExist === true) return true;
   const row = await queryGet('SELECT COUNT(*) as c FROM users');
-  return (row?.c || 0) > 0;
+  const exists = (row?.c || 0) > 0;
+  if (exists) cachedUsersExist = true;
+  return exists;
 }
 
 export function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
@@ -87,7 +107,14 @@ export function verifyPasswordHash(password, storedHash, storedSalt) {
 }
 
 async function getSecret() {
-  return process.env.SESSION_SECRET || (await getSetting('session_secret')) || 'fallback-dev-secret';
+  if (process.env.SESSION_SECRET) return process.env.SESSION_SECRET;
+  if (cachedSessionSecret) return cachedSessionSecret;
+  const fromDb = await getSetting('session_secret');
+  if (fromDb) {
+    cachedSessionSecret = fromDb;
+    return fromDb;
+  }
+  return 'fallback-dev-secret';
 }
 
 export async function createSessionToken(user, remember = true) {
@@ -135,10 +162,22 @@ export async function verifySessionAndLoadUser(token) {
     return null;
   }
 
-  const user = await queryGet(
-    'SELECT id, username, display_name, role, status, token_version FROM users WHERE id = ?',
-    [decoded.uid]
-  );
+  const now = Date.now();
+  const cached = userAuthCache.get(decoded.uid);
+  let user;
+  if (cached && cached.expiresAt > now) {
+    user = cached.user;
+  } else {
+    user = await queryGet(
+      'SELECT id, username, display_name, role, status, token_version FROM users WHERE id = ?',
+      [decoded.uid]
+    );
+    if (user) {
+      userAuthCache.set(decoded.uid, { user, expiresAt: now + USER_CACHE_TTL_MS });
+    } else {
+      userAuthCache.delete(decoded.uid);
+    }
+  }
   if (!user || user.status !== 'approved' || user.token_version !== decoded.tv) {
     return null;
   }

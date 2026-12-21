@@ -361,3 +361,28 @@ export interface SubjectFilesResponse {
   files: SubjectFile[];
   folders: SubjectFolder[];
 }
+
+export interface BootstrapResponse {
+  auth: AuthStatus;
+  settings: AppSettings | null;
+  semesters: SemestersResponse | null;
+}
+
+export interface OverviewResponse {
+  daily: { items: DailyScheduleItem[] };
+  subjects: Subject[];
+  todos: TodoItem[];
+  habits: Habit[];
+  goals: Goal[];
+  transactions: TransactionsResponse;
+  sleep: SleepSummaryResponse;
+  assignments: Assignment[];
+}
+
+export interface CollegeResponse {
+  subjects: Subject[];
+  slots: TimetableSlot[];
+  daily: { items: DailyScheduleItem[] };
+  week: WeekAttendanceResponse;
+  logs: AttendanceLog[];
+}

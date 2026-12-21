@@ -152,6 +152,18 @@ export async function getUserSetting(userId, key, fallback = null) {
   return row ? row.value : fallback;
 }
 
+export async function getUserSettingsMap(userId) {
+  const rows = await queryAll(
+    'SELECT key, value FROM user_settings WHERE user_id = ?',
+    [Number(userId)]
+  );
+  const map = {};
+  for (const r of rows) {
+    map[r.key] = r.value;
+  }
+  return map;
+}
+
 export async function setUserSetting(userId, key, value, tx = null) {
   await runSql(
     `INSERT INTO user_settings (user_id, key, value) VALUES (?, ?, ?)
@@ -162,11 +174,12 @@ export async function setUserSetting(userId, key, value, tx = null) {
 }
 
 export async function seedUserDefaults(userId, displayName = 'Student', tx = null) {
-  const existingToken = await queryGet(
-    'SELECT value FROM user_settings WHERE user_id = ? AND key = ?',
-    [Number(userId), 'sleep_webhook_token'],
+  const existingRows = await queryAll(
+    'SELECT key FROM user_settings WHERE user_id = ?',
+    [Number(userId)],
     tx
   );
+  const existingKeys = new Set(existingRows.map((r) => r.key));
   const defaults = {
     user_name: displayName || 'Student',
     active_semester: '1',
@@ -179,16 +192,13 @@ export async function seedUserDefaults(userId, displayName = 'Student', tx = nul
     prior_cgpa: '',
     prior_cgpa_sems: '0',
     sleep_target_hours: '7.5',
-    ...(existingToken ? {} : { sleep_webhook_token: crypto.randomBytes(18).toString('hex') }),
+    ...(existingKeys.has('sleep_webhook_token')
+      ? {}
+      : { sleep_webhook_token: crypto.randomBytes(18).toString('hex') }),
   };
 
   for (const [k, v] of Object.entries(defaults)) {
-    const existing = await queryGet(
-      'SELECT value FROM user_settings WHERE user_id = ? AND key = ?',
-      [Number(userId), k],
-      tx
-    );
-    if (!existing) {
+    if (!existingKeys.has(k)) {
       await setUserSetting(userId, k, v, tx);
     }
   }
@@ -214,7 +224,33 @@ export async function seedUserDefaults(userId, displayName = 'Student', tx = nul
   }
 }
 
+const SCHEMA_VERSION = '2';
+
+export async function closeDb() {
+  try {
+    if (localDb) {
+      localDb.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+      localDb.close();
+    }
+    if (tursoClient) {
+      tursoClient.close();
+    }
+  } catch {}
+}
+
 export async function initSchema() {
+  try {
+    const ver = await getSetting('schema_version');
+    if (ver === SCHEMA_VERSION) {
+      if (isTurso) {
+        await execSql('PRAGMA foreign_keys = ON;');
+      }
+      return;
+    }
+  } catch {
+    // app_settings table does not exist yet on fresh database
+  }
+
   if (isTurso) {
     await execSql('PRAGMA foreign_keys = ON;');
   }
@@ -475,6 +511,7 @@ export async function initSchema() {
 
   await migrateAttendanceLogs();
   await migrateToMultiUser();
+  await setSetting('schema_version', SCHEMA_VERSION);
 }
 
 async function hasColumn(tableName, columnName) {
@@ -561,15 +598,22 @@ async function migrateToMultiUser() {
     'subject_files',
   ];
 
-  for (const tbl of scopedTables) {
-    if (!(await hasColumn(tbl, 'user_id'))) {
-      await execSql(`
-        ALTER TABLE ${tbl} ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1;
-        CREATE INDEX IF NOT EXISTS idx_${tbl}_user ON ${tbl}(user_id);
-      `);
-    } else {
-      await execSql(`CREATE INDEX IF NOT EXISTS idx_${tbl}_user ON ${tbl}(user_id);`);
+  const colChecks = await Promise.all(
+    scopedTables.map(async (tbl) => ({
+      tbl,
+      hasUserCol: await hasColumn(tbl, 'user_id'),
+    }))
+  );
+
+  const alterSqls = [];
+  for (const { tbl, hasUserCol } of colChecks) {
+    if (!hasUserCol) {
+      alterSqls.push(`ALTER TABLE ${tbl} ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1;`);
     }
+    alterSqls.push(`CREATE INDEX IF NOT EXISTS idx_${tbl}_user ON ${tbl}(user_id);`);
+  }
+  if (alterSqls.length > 0) {
+    await execSql(alterSqls.join('\n'));
   }
 
   const u1 = await queryGet('SELECT id, display_name FROM users WHERE id = 1');

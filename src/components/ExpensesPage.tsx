@@ -9,10 +9,12 @@ import {
   ChevronLeft,
   ChevronRight,
   Search,
+  CheckCircle2,
+  AlertCircle,
 } from 'lucide-react';
 import { api, currentMonthISO, formatINR, todayISO } from '../lib/api';
 import { Modal } from './Modal';
-import type { AppSettings, TransactionsResponse } from '../types';
+import type { AppSettings, Transaction, TransactionsResponse } from '../types';
 
 interface ExpensesPageProps {
   settings: AppSettings;
@@ -43,8 +45,11 @@ export function ExpensesPage({ settings, refreshSignal, onDataChanged }: Expense
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState('All');
   const [showAdd, setShowAdd] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState('');
+  const [statusMsg, setStatusMsg] = useState('');
 
-  const [form, setForm] = useState({
+  const createEmptyForm = () => ({
     type: 'expense' as 'expense' | 'income',
     amount: '',
     title: '',
@@ -53,6 +58,8 @@ export function ExpensesPage({ settings, refreshSignal, onDataChanged }: Expense
     date: todayISO(),
     notes: '',
   });
+
+  const [form, setForm] = useState(createEmptyForm);
 
   const load = useCallback(async () => {
     const res = await api.get<TransactionsResponse>(`/api/transactions?month=${month}`);
@@ -69,25 +76,48 @@ export function ExpensesPage({ settings, refreshSignal, onDataChanged }: Expense
     setMonth(`${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`);
   }
 
+  function openAddModal() {
+    setForm(createEmptyForm());
+    setFormError('');
+    setShowAdd(true);
+  }
+
   async function handleAdd(e: React.FormEvent) {
     e.preventDefault();
-    if (!form.title.trim() || !form.amount || Number(form.amount) <= 0) return;
-    await api.post('/api/transactions', {
-      ...form,
-      amount: Number(form.amount),
-    });
-    setForm({
-      type: 'expense',
-      amount: '',
-      title: '',
-      category: 'Food & Mess',
-      paymentMode: 'UPI',
-      date: todayISO(),
-      notes: '',
-    });
-    setShowAdd(false);
-    await load();
-    onDataChanged();
+    setFormError('');
+    const title = form.title.trim();
+    const amt = Number(form.amount);
+    if (!title || !Number.isFinite(amt) || amt <= 0) {
+      setFormError('Please enter a title and a positive amount.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const created = await api.post<Transaction>('/api/transactions', {
+        ...form,
+        title,
+        amount: amt,
+      });
+      setForm(createEmptyForm());
+      setShowAdd(false);
+      setStatusMsg(
+        `Added ${created.type === 'income' ? 'income' : 'expense'}: "${created.title}" (${formatINR(created.amount, settings.currencySymbol || '₹')})`
+      );
+      if (catFilter !== 'All' && catFilter !== created.category) {
+        setCatFilter('All');
+      }
+      const createdMonth = created.date.slice(0, 7);
+      if (createdMonth && createdMonth !== month) {
+        setMonth(createdMonth);
+      } else {
+        await load();
+      }
+      onDataChanged();
+    } catch (error) {
+      setFormError(error instanceof Error ? error.message : 'Failed to save entry');
+    } finally {
+      setSaving(false);
+    }
   }
 
   async function handleDelete(id: number) {
@@ -199,7 +229,7 @@ export function ExpensesPage({ settings, refreshSignal, onDataChanged }: Expense
             Export CSV
           </button>
           <button
-            onClick={() => setShowAdd(true)}
+            onClick={openAddModal}
             className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -207,6 +237,22 @@ export function ExpensesPage({ settings, refreshSignal, onDataChanged }: Expense
           </button>
         </div>
       </div>
+
+      {statusMsg && (
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-2 text-xs text-emerald-300">
+          <span className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            {statusMsg}
+          </span>
+          <button
+            type="button"
+            onClick={() => setStatusMsg('')}
+            className="text-[11px] text-emerald-400 hover:text-emerald-200"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* KPI Cards */}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -450,7 +496,7 @@ export function ExpensesPage({ settings, refreshSignal, onDataChanged }: Expense
               <input
                 type="number"
                 required
-                min="1"
+                min="0.01"
                 step="0.01"
                 placeholder="250"
                 value={form.amount}
@@ -526,19 +572,28 @@ export function ExpensesPage({ settings, refreshSignal, onDataChanged }: Expense
             />
           </div>
 
+          {formError && (
+            <div className="flex items-center gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+              {formError}
+            </div>
+          )}
+
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
+              disabled={saving}
               onClick={() => setShowAdd(false)}
-              className="rounded-lg px-3 py-1.5 text-xs text-zinc-400 hover:bg-white/[0.05]"
+              className="rounded-lg px-3 py-1.5 text-xs text-zinc-400 hover:bg-white/[0.05] disabled:opacity-40"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="rounded-lg bg-zinc-100 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white"
+              disabled={saving}
+              className="rounded-lg bg-zinc-100 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white disabled:opacity-50"
             >
-              Save Entry
+              {saving ? 'Saving...' : 'Save Entry'}
             </button>
           </div>
         </form>

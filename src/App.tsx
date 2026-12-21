@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './lib/api';
 import { AuthGate } from './components/AuthGate';
 import { Layout } from './components/Layout';
@@ -14,16 +14,53 @@ import { SemestersPage } from './components/SemestersPage';
 import { SettingsPage } from './components/SettingsPage';
 import { AdminPage } from './components/AdminPage';
 import { TimetableUploadModal } from './components/TimetableUploadModal';
-import type { AppSettings, AuthStatus, PageKey, SemestersResponse } from './types';
+import type {
+  AppSettings,
+  AuthStatus,
+  BootstrapResponse,
+  PageKey,
+  SemestersResponse,
+} from './types';
 
 export function App() {
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [page, setPage] = useState<PageKey>('overview');
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [semestersData, setSemestersData] = useState<SemestersResponse | null>(null);
-  const [selectedSemesterId, setSelectedSemesterId] = useState<number>(1);
+  const [selectedSemesterId, setSelectedSemesterId] = useState<number | null>(null);
+  const lastActiveSemesterRef = useRef<number | null>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [refreshSignal, setRefreshSignal] = useState(0);
+
+  const applyWorkspace = useCallback((s: AppSettings, sems: SemestersResponse) => {
+    const activeSem = sems.semesters.some((x) => x.id === s.activeSemester)
+      ? s.activeSemester
+      : sems.semesters.find((x) => x.isCurrent)?.id ?? sems.semesters[0]?.id ?? 1;
+    const activeChanged =
+      lastActiveSemesterRef.current !== null && lastActiveSemesterRef.current !== activeSem;
+    lastActiveSemesterRef.current = activeSem;
+
+    setSettings(s);
+    setSemestersData(sems);
+    setSelectedSemesterId((prev) => {
+      if (prev === null || activeChanged) return activeSem;
+      return sems.semesters.some((x) => x.id === prev) ? prev : activeSem;
+    });
+  }, []);
+
+  const bootstrap = useCallback(async () => {
+    const data = await api.get<BootstrapResponse>('/api/bootstrap');
+    setAuth(data.auth);
+    if (data.auth.authenticated && data.settings && data.semesters) {
+      applyWorkspace(data.settings, data.semesters);
+    } else {
+      setSettings(null);
+      setSemestersData(null);
+      setSelectedSemesterId(null);
+      lastActiveSemesterRef.current = null;
+      setPage('overview');
+    }
+  }, [applyWorkspace]);
 
   const checkAuth = useCallback(async () => {
     const status = await api.get<AuthStatus>('/api/auth/status');
@@ -35,26 +72,18 @@ export function App() {
       api.get<AppSettings>('/api/settings'),
       api.get<SemestersResponse>('/api/semesters'),
     ]);
-    setSettings(s);
-    setSemestersData(sems);
-    setSelectedSemesterId((prev) =>
-      sems.semesters.some((x) => x.id === prev) ? prev : s.activeSemester || 1
-    );
-  }, []);
+    applyWorkspace(s, sems);
+  }, [applyWorkspace]);
 
   useEffect(() => {
-    checkAuth();
-  }, [checkAuth]);
+    bootstrap();
+  }, [bootstrap]);
 
-  useEffect(() => {
-    if (auth?.authenticated) {
-      loadWorkspace();
-    } else {
-      setSettings(null);
-      setSemestersData(null);
-      setPage('overview');
-    }
-  }, [auth?.authenticated, loadWorkspace]);
+  const refreshWorkspaceOnly = useCallback(() => {
+    loadWorkspace();
+  }, [loadWorkspace]);
+
+  const noopChanged = useCallback(() => {}, []);
 
   const bumpRefresh = useCallback(() => {
     setRefreshSignal((n) => n + 1);
@@ -65,6 +94,11 @@ export function App() {
   async function handleLogout() {
     await api.post('/api/auth/logout');
     setAuth({ authenticated: false, setupRequired: false, authDisabled: false, user: null });
+    setSettings(null);
+    setSemestersData(null);
+    setSelectedSemesterId(null);
+    lastActiveSemesterRef.current = null;
+    setPage('overview');
   }
 
   if (!auth) {
@@ -79,15 +113,12 @@ export function App() {
     return (
       <AuthGate
         setupRequired={auth.setupRequired}
-        onAuthenticated={async () => {
-          await checkAuth();
-          await loadWorkspace();
-        }}
+        onAuthenticated={bootstrap}
       />
     );
   }
 
-  if (!settings || !semestersData) {
+  if (!settings || !semestersData || selectedSemesterId === null) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#050506] font-mono text-xs text-zinc-500">
         Loading workspace...
@@ -121,7 +152,7 @@ export function App() {
             onNavigate={setPage}
             onOpenUpload={() => setUploadOpen(true)}
             refreshSignal={refreshSignal}
-            onDataChanged={bumpRefresh}
+            onDataChanged={refreshWorkspaceOnly}
           />
         )}
 
@@ -132,7 +163,7 @@ export function App() {
             settings={settings}
             onOpenUpload={() => setUploadOpen(true)}
             refreshSignal={refreshSignal}
-            onDataChanged={bumpRefresh}
+            onDataChanged={refreshWorkspaceOnly}
           />
         )}
 
@@ -141,7 +172,7 @@ export function App() {
             semesterId={selectedSemesterId}
             semesterName={selectedSemName}
             refreshSignal={refreshSignal}
-            onDataChanged={bumpRefresh}
+            onDataChanged={noopChanged}
           />
         )}
 
@@ -150,7 +181,7 @@ export function App() {
             semesterId={selectedSemesterId}
             semesterName={selectedSemName}
             refreshSignal={refreshSignal}
-            onDataChanged={bumpRefresh}
+            onDataChanged={noopChanged}
           />
         )}
 
@@ -158,7 +189,7 @@ export function App() {
           <SleepPage
             semesterId={selectedSemesterId}
             refreshSignal={refreshSignal}
-            onDataChanged={bumpRefresh}
+            onDataChanged={noopChanged}
           />
         )}
 
@@ -166,7 +197,7 @@ export function App() {
           <TodosPage
             semesterId={selectedSemesterId}
             refreshSignal={refreshSignal}
-            onDataChanged={bumpRefresh}
+            onDataChanged={noopChanged}
           />
         )}
 
@@ -175,7 +206,7 @@ export function App() {
             semesters={semestersData.semesters}
             activeSemester={settings.activeSemester}
             refreshSignal={refreshSignal}
-            onDataChanged={bumpRefresh}
+            onDataChanged={noopChanged}
           />
         )}
 
@@ -183,7 +214,7 @@ export function App() {
           <ExpensesPage
             settings={settings}
             refreshSignal={refreshSignal}
-            onDataChanged={bumpRefresh}
+            onDataChanged={noopChanged}
           />
         )}
 

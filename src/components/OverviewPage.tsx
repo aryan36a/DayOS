@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   X,
@@ -26,11 +26,13 @@ import type {
   DailyScheduleItem,
   Goal,
   Habit,
+  OverviewResponse,
   PageKey,
   SemestersResponse,
   SleepSummaryResponse,
   Subject,
   TodoItem,
+  Transaction,
   TransactionsResponse,
 } from '../types';
 
@@ -71,29 +73,27 @@ export function OverviewPage({
   const [quickTask, setQuickTask] = useState('');
   const [quickExpTitle, setQuickExpTitle] = useState('');
   const [quickExpAmt, setQuickExpAmt] = useState('');
+  const [expSaving, setExpSaving] = useState(false);
+  const [expFeedback, setExpFeedback] = useState('');
+  const [expError, setExpError] = useState('');
+  const [attError, setAttError] = useState('');
   const [missedTarget, setMissedTarget] = useState<DailyScheduleItem | null>(null);
+  const loadSeqRef = useRef(0);
 
   const load = useCallback(async () => {
-    const [d, s, t, h, g, tx, sl, asg] = await Promise.all([
-      api.get<{ items: DailyScheduleItem[] }>(
-        `/api/attendance?semesterId=${semesterId}&date=${today}`
-      ),
-      api.get<Subject[]>(`/api/subjects?semesterId=${semesterId}`),
-      api.get<TodoItem[]>('/api/todos'),
-      api.get<Habit[]>(`/api/habits?today=${today}`),
-      api.get<Goal[]>('/api/goals'),
-      api.get<TransactionsResponse>(`/api/transactions?month=${month}`),
-      api.get<SleepSummaryResponse>(`/api/sleep?semesterId=${semesterId}`),
-      api.get<Assignment[]>(`/api/assignments?semesterId=${semesterId}`),
-    ]);
-    setDaily(d.items);
-    setSubjects(s);
-    setTodos(t);
-    setHabits(h);
-    setGoals(g);
-    setTxData(tx);
-    setSleepData(sl);
-    setAssignments(asg);
+    const seq = ++loadSeqRef.current;
+    const res = await api.get<OverviewResponse>(
+      `/api/overview?semesterId=${semesterId}&date=${today}&month=${month}`
+    );
+    if (seq !== loadSeqRef.current) return;
+    setDaily(res.daily.items);
+    setSubjects(res.subjects);
+    setTodos(res.todos);
+    setHabits(res.habits);
+    setGoals(res.goals);
+    setTxData(res.transactions);
+    setSleepData(res.sleep);
+    setAssignments(res.assignments);
   }, [semesterId, today, month]);
 
   useEffect(() => {
@@ -110,22 +110,37 @@ export function OverviewPage({
       return;
     }
     const next = item.status === status && reasonOverride === undefined ? 'unmarked' : status;
-    await api.post('/api/attendance/mark', {
-      semesterId,
-      subjectId: item.subjectId,
-      slotId: item.slotId,
-      logId: item.logId,
-      date: today,
-      startTime: item.startTime,
-      endTime: item.endTime,
-      slotType: item.slotType,
-      room: item.room,
-      status: next,
-      isExtra: item.isExtra,
-      note: reasonOverride !== undefined ? reasonOverride : next === 'cancelled' ? item.note || 'Cancelled' : '',
-    });
-    await load();
-    onDataChanged();
+    const nextNote =
+      reasonOverride !== undefined ? reasonOverride : next === 'cancelled' ? item.note || 'Cancelled' : '';
+    const matchesItem = (x: DailyScheduleItem) =>
+      item.slotId !== null ? x.slotId === item.slotId : item.logId !== null && x.logId === item.logId;
+
+    setAttError('');
+    setDaily((prev) =>
+      prev.map((x) => (matchesItem(x) ? { ...x, status: next, note: nextNote } : x))
+    );
+
+    try {
+      await api.post('/api/attendance/mark', {
+        semesterId,
+        subjectId: item.subjectId,
+        slotId: item.slotId,
+        logId: item.logId,
+        date: today,
+        startTime: item.startTime,
+        endTime: item.endTime,
+        slotType: item.slotType,
+        room: item.room,
+        status: next,
+        isExtra: item.isExtra,
+        note: nextNote,
+      });
+      await load();
+      onDataChanged();
+    } catch (error) {
+      setAttError(error instanceof Error ? error.message : 'Failed to update attendance');
+      await load();
+    }
   }
 
   async function addQuickTask(e: React.FormEvent) {
@@ -157,19 +172,49 @@ export function OverviewPage({
 
   async function addQuickExpense(e: React.FormEvent) {
     e.preventDefault();
-    if (!quickExpTitle.trim() || !quickExpAmt || Number(quickExpAmt) <= 0) return;
-    await api.post('/api/transactions', {
-      type: 'expense',
-      title: quickExpTitle.trim(),
-      amount: Number(quickExpAmt),
-      category: 'Food & Mess',
-      paymentMode: 'UPI',
-      date: today,
-    });
-    setQuickExpTitle('');
-    setQuickExpAmt('');
-    await load();
-    onDataChanged();
+    setExpError('');
+    setExpFeedback('');
+    const title = quickExpTitle.trim();
+    const amt = Number(quickExpAmt);
+    if (!title || !Number.isFinite(amt) || amt <= 0) {
+      setExpError('Enter an item name and positive amount.');
+      return;
+    }
+    setExpSaving(true);
+    try {
+      const created = await api.post<Transaction>('/api/transactions', {
+        type: 'expense',
+        title,
+        amount: amt,
+        category: 'Food & Mess',
+        paymentMode: 'UPI',
+        date: today,
+      });
+      setQuickExpTitle('');
+      setQuickExpAmt('');
+      setExpFeedback(`Added "${created.title}" (${formatINR(created.amount, settings.currencySymbol || '₹')})`);
+      setTxData((prev) => ({
+        transactions: [created, ...prev.transactions],
+        summary: {
+          ...prev.summary,
+          totalExpense: Math.round((prev.summary.totalExpense + Number(created.amount)) * 100) / 100,
+          byCategory: {
+            ...prev.summary.byCategory,
+            [created.category]: (prev.summary.byCategory[created.category] || 0) + Number(created.amount),
+          },
+          byDay: {
+            ...prev.summary.byDay,
+            [created.date]: (prev.summary.byDay[created.date] || 0) + Number(created.amount),
+          },
+        },
+      }));
+      load();
+      onDataChanged();
+    } catch (error) {
+      setExpError(error instanceof Error ? error.message : 'Failed to add expense');
+    } finally {
+      setExpSaving(false);
+    }
   }
 
   async function toggleSleepNow() {
@@ -328,6 +373,12 @@ export function OverviewPage({
                 Full Timetable <ArrowRight className="h-3 w-3" />
               </button>
             </div>
+
+            {attError && (
+              <div className="mb-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-[11px] text-rose-300">
+                {attError}
+              </div>
+            )}
 
             {daily.length === 0 ? (
               <div className="rounded-lg border border-dashed border-white/[0.08] p-6 text-center text-xs text-zinc-500">
@@ -673,25 +724,57 @@ export function OverviewPage({
               <input
                 type="text"
                 value={quickExpTitle}
-                onChange={(e) => setQuickExpTitle(e.target.value)}
+                onChange={(e) => {
+                  setQuickExpTitle(e.target.value);
+                  if (expError) setExpError('');
+                }}
                 placeholder="Item (e.g. Chai)"
-                className="min-w-0 flex-1 rounded-lg border border-white/[0.09] bg-[#111115] px-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-600"
+                disabled={expSaving}
+                className="min-w-0 flex-1 rounded-lg border border-white/[0.09] bg-[#111115] px-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-600 disabled:opacity-60"
               />
               <input
                 type="number"
-                min="1"
+                min="0.01"
+                step="0.01"
                 value={quickExpAmt}
-                onChange={(e) => setQuickExpAmt(e.target.value)}
+                onChange={(e) => {
+                  setQuickExpAmt(e.target.value);
+                  if (expError) setExpError('');
+                }}
                 placeholder={sym}
-                className="w-20 rounded-lg border border-white/[0.09] bg-[#111115] px-2.5 py-1.5 font-mono text-xs text-zinc-100 placeholder-zinc-600"
+                disabled={expSaving}
+                className="w-20 rounded-lg border border-white/[0.09] bg-[#111115] px-2.5 py-1.5 font-mono text-xs text-zinc-100 placeholder-zinc-600 disabled:opacity-60"
               />
               <button
                 type="submit"
-                className="rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white"
+                disabled={expSaving}
+                className="rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white disabled:opacity-50"
               >
-                Add
+                {expSaving ? '...' : 'Add'}
               </button>
             </form>
+            {expError && <p className="mt-2 text-[11px] text-rose-400">{expError}</p>}
+            {expFeedback && <p className="mt-2 text-[11px] text-emerald-400">{expFeedback}</p>}
+            {txData.transactions.length > 0 && (
+              <div className="mt-3 space-y-1 border-t border-white/[0.06] pt-2.5">
+                {txData.transactions.slice(0, 3).map((t) => (
+                  <div key={t.id} className="flex items-center justify-between text-[11px]">
+                    <span className="truncate text-zinc-300">
+                      {t.title}{' '}
+                      <span className="font-mono text-[10px] text-zinc-500">· {t.date}</span>
+                    </span>
+                    <span
+                      className={`shrink-0 font-mono font-medium tabular-nums ${
+                        t.type === 'income' ? 'text-emerald-400' : 'text-zinc-200'
+                      }`}
+                    >
+                      {t.type === 'income' ? '+' : '-'}
+                      {formatINR(t.amount, sym)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </section>
         </div>
       </div>

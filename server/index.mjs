@@ -8,6 +8,7 @@ import {
   isTurso,
   FILES_ROOT,
   initSchema,
+  closeDb,
   queryAll,
   queryGet,
   runSql,
@@ -16,6 +17,7 @@ import {
   getSetting,
   setSetting,
   getUserSetting,
+  getUserSettingsMap,
   setUserSetting,
   seedUserDefaults,
   DEFAULT_CATEGORY_BUDGETS,
@@ -31,6 +33,8 @@ import {
   clearSessionCookie,
   requireAuth,
   requireAdmin,
+  invalidateUserAuthCache,
+  invalidateUsersExistCache,
   normalizeUsername,
   isValidUsername,
   getClientIp,
@@ -66,7 +70,7 @@ app.get('/api/health', (_req, res) => {
 });
 
 // ---------------- AUTH (MULTI-USER + ADMIN APPROVAL) ----------------
-app.get('/api/auth/status', async (req, res) => {
+async function buildAuthStatus(req) {
   if (isAuthDisabled()) {
     const devUser = await queryGet(
       "SELECT id, username, display_name, role, status FROM users WHERE status = 'approved' ORDER BY id ASC LIMIT 1"
@@ -84,13 +88,13 @@ app.get('/api/auth/status', async (req, res) => {
       user.role === 'admin'
         ? await queryGet("SELECT COUNT(*) as c FROM users WHERE status = 'pending'")
         : null;
-    return res.json({
+    return {
       authenticated: true,
       setupRequired: false,
       authDisabled: true,
       user,
       pendingApprovalsCount: pendingRow?.c || 0,
-    });
+    };
   }
 
   const usersExist = await hasAnyUsers();
@@ -102,13 +106,31 @@ app.get('/api/auth/status', async (req, res) => {
     pendingApprovalsCount = row?.c || 0;
   }
 
-  res.json({
+  return {
     authenticated: Boolean(user),
     setupRequired: !usersExist,
     authDisabled: false,
     user,
     pendingApprovalsCount,
-  });
+  };
+}
+
+app.get('/api/auth/status', async (req, res) => {
+  res.json(await buildAuthStatus(req));
+});
+
+app.get('/api/bootstrap', async (req, res) => {
+  const auth = await buildAuthStatus(req);
+  if (!auth.authenticated || !auth.user) {
+    return res.json({ auth, settings: null, semesters: null });
+  }
+  const userId = auth.user.id;
+  const [settingsMap, semesters] = await Promise.all([
+    getUserSettingsMap(userId),
+    buildSemestersPayload(userId),
+  ]);
+  const settings = buildSettingsFromMap(settingsMap);
+  res.json({ auth, settings, semesters });
 });
 
 app.post('/api/auth/setup', async (req, res) => {
@@ -283,6 +305,7 @@ app.post('/api/auth/logout', (_req, res) => {
 
 app.post('/api/auth/logout-all', requireAuth, async (req, res) => {
   await runSql('UPDATE users SET token_version = token_version + 1 WHERE id = ?', [req.user.id]);
+  invalidateUserAuthCache(req.user.id);
   clearSessionCookie(res);
   res.json({ ok: true });
 });
@@ -305,6 +328,7 @@ app.post('/api/auth/change-passcode', requireAuth, async (req, res) => {
     'UPDATE users SET password_hash = ?, password_salt = ?, token_version = token_version + 1 WHERE id = ?',
     [hash, salt, user.id]
   );
+  invalidateUserAuthCache(user.id);
 
   const updated = await queryGet('SELECT * FROM users WHERE id = ?', [user.id]);
   const { token, maxAgeMs } = await createSessionToken(updated, true);
@@ -452,6 +476,7 @@ app.post('/api/admin/users/:id/approve', requireAdmin, async (req, res) => {
   const now = new Date().toISOString();
   await runSql("UPDATE users SET status = 'approved', approved_at = ? WHERE id = ?", [now, id]);
   await seedUserDefaults(id, target.display_name);
+  invalidateUserAuthCache(id);
   res.json({ ok: true });
 });
 
@@ -466,6 +491,7 @@ app.post('/api/admin/users/:id/reject', requireAdmin, async (req, res) => {
     "UPDATE users SET status = 'rejected', token_version = token_version + 1 WHERE id = ?",
     [id]
   );
+  invalidateUserAuthCache(id);
   res.json({ ok: true });
 });
 
@@ -480,6 +506,7 @@ app.post('/api/admin/users/:id/suspend', requireAdmin, async (req, res) => {
     "UPDATE users SET status = 'suspended', token_version = token_version + 1 WHERE id = ?",
     [id]
   );
+  invalidateUserAuthCache(id);
   res.json({ ok: true });
 });
 
@@ -493,6 +520,7 @@ app.post('/api/admin/users/:id/reactivate', requireAdmin, async (req, res) => {
     id,
   ]);
   await seedUserDefaults(id, target.display_name);
+  invalidateUserAuthCache(id);
   res.json({ ok: true });
 });
 
@@ -509,6 +537,7 @@ app.post('/api/admin/users/:id/reset-password', requireAdmin, async (req, res) =
     'UPDATE users SET password_hash = ?, password_salt = ?, token_version = token_version + 1 WHERE id = ?',
     [hash, salt, id]
   );
+  invalidateUserAuthCache(id);
   res.json({ ok: true });
 });
 
@@ -550,13 +579,17 @@ app.delete('/api/admin/users/:id', requireAdmin, async (req, res) => {
     await runSql(`DELETE FROM ${tbl} WHERE user_id = ?`, [id]);
   }
   await runSql('DELETE FROM users WHERE id = ?', [id]);
+  invalidateUserAuthCache(id);
+  invalidateUsersExistCache();
   res.json({ ok: true });
 });
 
 // ---------------- USER SCOPING HELPERS ----------------
 async function resolveUserSemester(userId, semNumberParam = null) {
-  const fallbackNum = Number(await getUserSetting(userId, 'active_semester', '1')) || 1;
-  const semNum = semNumberParam ? Number(semNumberParam) : fallbackNum;
+  let semNum = semNumberParam ? Number(semNumberParam) : null;
+  if (!semNum) {
+    semNum = Number(await getUserSetting(userId, 'active_semester', '1')) || 1;
+  }
   let sem = await queryGet(
     'SELECT * FROM semesters WHERE user_id = ? AND sem_number = ?',
     [userId, semNum]
@@ -578,26 +611,31 @@ async function verifyUserSubject(userId, subjectId) {
 }
 
 // ---------------- SETTINGS ----------------
-async function readSettingsObject(userId) {
+function buildSettingsFromMap(map) {
   let categoryBudgets = DEFAULT_CATEGORY_BUDGETS;
   try {
-    categoryBudgets = JSON.parse(await getUserSetting(userId, 'category_budgets', '{}'));
+    if (map.category_budgets) categoryBudgets = JSON.parse(map.category_budgets);
   } catch {
     categoryBudgets = DEFAULT_CATEGORY_BUDGETS;
   }
-  const priorRaw = await getUserSetting(userId, 'prior_cgpa', '');
+  const priorRaw = map.prior_cgpa ?? '';
   return {
-    userName: await getUserSetting(userId, 'user_name', 'Student'),
-    activeSemester: Number(await getUserSetting(userId, 'active_semester', '1')),
-    totalSemesters: Number(await getUserSetting(userId, 'total_semesters', '8')),
-    defaultAttendanceTarget: Number(await getUserSetting(userId, 'default_attendance_target', '75')),
-    monthlyBudget: Number(await getUserSetting(userId, 'monthly_budget', '12000')),
-    currencySymbol: await getUserSetting(userId, 'currency_symbol', '₹'),
+    userName: map.user_name ?? 'Student',
+    activeSemester: Number(map.active_semester ?? '1'),
+    totalSemesters: Number(map.total_semesters ?? '8'),
+    defaultAttendanceTarget: Number(map.default_attendance_target ?? '75'),
+    monthlyBudget: Number(map.monthly_budget ?? '12000'),
+    currencySymbol: map.currency_symbol ?? '₹',
     categoryBudgets,
-    showSunday: (await getUserSetting(userId, 'show_sunday', 'false')) === 'true',
+    showSunday: map.show_sunday === 'true',
     priorCgpa: priorRaw ? Number(priorRaw) : null,
-    priorCgpaSems: Number(await getUserSetting(userId, 'prior_cgpa_sems', '0')),
+    priorCgpaSems: Number(map.prior_cgpa_sems ?? '0'),
   };
+}
+
+async function readSettingsObject(userId) {
+  const map = await getUserSettingsMap(userId);
+  return buildSettingsFromMap(map);
 }
 
 app.get('/api/settings', async (req, res) => {
@@ -611,6 +649,7 @@ app.patch('/api/settings', async (req, res) => {
     const cleanName = String(body.userName).trim() || 'Student';
     await setUserSetting(userId, 'user_name', cleanName);
     await runSql('UPDATE users SET display_name = ? WHERE id = ?', [cleanName, userId]);
+    invalidateUserAuthCache(userId);
   }
   if (body.activeSemester !== undefined) {
     await setUserSetting(userId, 'active_semester', Number(body.activeSemester));
@@ -667,29 +706,27 @@ app.patch('/api/settings', async (req, res) => {
 });
 
 // ---------------- SEMESTERS ----------------
-app.get('/api/semesters', async (req, res) => {
-  const userId = req.user.id;
-  const totalSemesters = Number(await getUserSetting(userId, 'total_semesters', '8'));
-  const activeSemester = Number(await getUserSetting(userId, 'active_semester', '1'));
-  const sems = await queryAll(
-    'SELECT * FROM semesters WHERE user_id = ? AND sem_number <= ? ORDER BY sem_number ASC',
-    [userId, totalSemesters]
-  );
+async function buildSemestersPayload(userId) {
+  const [settingsMap, allSems, subCounts, attCounts] = await Promise.all([
+    getUserSettingsMap(userId),
+    queryAll('SELECT * FROM semesters WHERE user_id = ? ORDER BY sem_number ASC', [userId]),
+    queryAll('SELECT semester_id, COUNT(*) as c FROM subjects WHERE user_id = ? GROUP BY semester_id', [
+      userId,
+    ]),
+    queryAll(
+      `SELECT semester_id,
+              SUM(CASE WHEN status = 'attended' THEN 1 ELSE 0 END) as attended,
+              SUM(CASE WHEN status = 'missed' THEN 1 ELSE 0 END) as missed,
+              SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) as cancelled
+       FROM attendance_logs WHERE user_id = ? GROUP BY semester_id`,
+      [userId]
+    ),
+  ]);
 
-  const subCounts = await queryAll(
-    'SELECT semester_id, COUNT(*) as c FROM subjects WHERE user_id = ? GROUP BY semester_id',
-    [userId]
-  );
+  const totalSemesters = Number(settingsMap.total_semesters ?? '8');
+  const activeSemester = Number(settingsMap.active_semester ?? '1');
+  const sems = allSems.filter((s) => s.sem_number <= totalSemesters);
   const subCountMap = Object.fromEntries(subCounts.map((r) => [r.semester_id, r.c]));
-
-  const attCounts = await queryAll(
-    `SELECT semester_id,
-            SUM(CASE WHEN status = 'attended' THEN 1 ELSE 0 END) as attended,
-            SUM(CASE WHEN status = 'missed' THEN 1 ELSE 0 END) as missed,
-            SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) as cancelled
-     FROM attendance_logs WHERE user_id = ? GROUP BY semester_id`,
-    [userId]
-  );
   const attMap = Object.fromEntries(attCounts.map((r) => [r.semester_id, r]));
 
   const enriched = sems.map((s) => {
@@ -704,9 +741,9 @@ app.get('/api/semesters', async (req, res) => {
     };
   });
 
-  const priorCgpaRaw = await getUserSetting(userId, 'prior_cgpa', '');
+  const priorCgpaRaw = settingsMap.prior_cgpa ?? '';
   const priorCgpa = priorCgpaRaw !== null && priorCgpaRaw !== '' ? Number(priorCgpaRaw) : null;
-  const priorCgpaSems = Number(await getUserSetting(userId, 'prior_cgpa_sems', '0'));
+  const priorCgpaSems = Number(settingsMap.prior_cgpa_sems ?? '0');
 
   const graded = enriched.filter((s) => s.sgpa !== null && s.sgpa !== undefined && Number(s.sgpa) > 0);
   const allPriorGraded =
@@ -728,7 +765,7 @@ app.get('/api/semesters', async (req, res) => {
     cgpa = totalWeight > 0 ? Math.round((totalScore / totalWeight) * 100) / 100 : null;
   }
 
-  res.json({
+  return {
     semesters: enriched,
     activeSemester,
     totalSemesters,
@@ -736,7 +773,11 @@ app.get('/api/semesters', async (req, res) => {
     cgpa,
     priorCgpa,
     priorCgpaSems,
-  });
+  };
+}
+
+app.get('/api/semesters', async (req, res) => {
+  res.json(await buildSemestersPayload(req.user.id));
 });
 
 app.patch('/api/semesters/:id', async (req, res) => {
@@ -791,25 +832,25 @@ app.get('/api/subjects', async (req, res) => {
   const userId = req.user.id;
   const sem = await resolveUserSemester(userId, req.query.semesterId);
   if (!sem) return res.json([]);
-  const subjects = await queryAll(
-    'SELECT * FROM subjects WHERE user_id = ? AND semester_id = ? ORDER BY name ASC',
-    [userId, sem.id]
-  );
-
-  const logs = await queryAll(
-    `SELECT subject_id,
-            SUM(CASE WHEN status = 'attended' THEN 1 ELSE 0 END) as attended,
-            SUM(CASE WHEN status = 'missed' THEN 1 ELSE 0 END) as missed,
-            SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) as cancelled
-     FROM attendance_logs WHERE user_id = ? AND semester_id = ? GROUP BY subject_id`,
-    [userId, sem.id]
-  );
+  const [subjects, logs, slotCounts] = await Promise.all([
+    queryAll('SELECT * FROM subjects WHERE user_id = ? AND semester_id = ? ORDER BY name ASC', [
+      userId,
+      sem.id,
+    ]),
+    queryAll(
+      `SELECT subject_id,
+              SUM(CASE WHEN status = 'attended' THEN 1 ELSE 0 END) as attended,
+              SUM(CASE WHEN status = 'missed' THEN 1 ELSE 0 END) as missed,
+              SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) as cancelled
+       FROM attendance_logs WHERE user_id = ? AND semester_id = ? GROUP BY subject_id`,
+      [userId, sem.id]
+    ),
+    queryAll(
+      'SELECT subject_id, COUNT(*) as c FROM timetable_slots WHERE user_id = ? AND semester_id = ? GROUP BY subject_id',
+      [userId, sem.id]
+    ),
+  ]);
   const logMap = Object.fromEntries(logs.map((r) => [r.subject_id, r]));
-
-  const slotCounts = await queryAll(
-    'SELECT subject_id, COUNT(*) as c FROM timetable_slots WHERE user_id = ? AND semester_id = ? GROUP BY subject_id',
-    [userId, sem.id]
-  );
   const slotMap = Object.fromEntries(slotCounts.map((r) => [r.subject_id, r.c]));
 
   const enriched = subjects.map((sub) => {
@@ -1135,7 +1176,10 @@ function buildDayItems(daySlots, dayLogs, dayExams = []) {
     endTime: slot.end_time,
     slotType: slot.slot_type,
     room: slot.room,
-    status: logBySlot[slot.id]?.status || 'unmarked',
+    status:
+      logBySlot[slot.id]?.status === 'scheduled'
+        ? 'unmarked'
+        : logBySlot[slot.id]?.status || 'unmarked',
     logId: logBySlot[slot.id]?.id || null,
     note: logBySlot[slot.id]?.note || '',
     isExtra: false,
@@ -1546,28 +1590,42 @@ app.post('/api/attendance/mark', async (req, res) => {
     );
     if (!slot) return res.status(404).json({ error: 'Timetable slot not found' });
 
-    const existing = await queryGet(
-      'SELECT id FROM attendance_logs WHERE user_id = ? AND slot_id = ? AND date = ?',
-      [userId, Number(slotId), date]
+    const upserted = await queryGet(
+      `INSERT INTO attendance_logs
+       (user_id, semester_id, subject_id, slot_id, date, start_time, end_time, slot_type, room, status, is_extra, note, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(slot_id, date) WHERE slot_id IS NOT NULL DO UPDATE SET
+         status = excluded.status,
+         note = excluded.note,
+         updated_at = excluded.updated_at
+       RETURNING id`,
+      [
+        userId,
+        sem.id,
+        sub.id,
+        Number(slotId),
+        date,
+        startTime,
+        endTime,
+        slotType,
+        room,
+        status,
+        isExtra ? 1 : 0,
+        note,
+        now,
+      ]
     );
-    if (existing) {
-      await runSql(
-        'UPDATE attendance_logs SET status = ?, note = ?, updated_at = ? WHERE id = ? AND user_id = ?',
-        [status, note, now, existing.id, userId]
-      );
-      return res.json({ ok: true, id: existing.id, status });
-    }
+    return res.json({ ok: true, id: upserted?.id ?? null, status });
   }
 
   const info = await runSql(
     `INSERT INTO attendance_logs
      (user_id, semester_id, subject_id, slot_id, date, start_time, end_time, slot_type, room, status, is_extra, note, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       userId,
       sem.id,
       sub.id,
-      slotId ? Number(slotId) : null,
       date,
       startTime,
       endTime,
@@ -2300,30 +2358,7 @@ function computeDurationMins(sleepAt, wakeAt) {
   return Math.max(0, Math.round((new Date(wakeAt).getTime() - new Date(sleepAt).getTime()) / 60000));
 }
 
-app.get('/api/sleep', async (req, res) => {
-  const userId = req.user.id;
-  const sem = await resolveUserSemester(userId, req.query.semesterId);
-  const targetHours = Number(await getUserSetting(userId, 'sleep_target_hours', '7.5')) || 7.5;
-  const webhookToken = await getUserSetting(userId, 'sleep_webhook_token', '');
-
-  const [activeSessionRow, logs, morningMissed] = await Promise.all([
-    queryGet("SELECT * FROM sleep_logs WHERE user_id = ? AND wake_at = '' ORDER BY id DESC LIMIT 1", [
-      userId,
-    ]),
-    queryAll('SELECT * FROM sleep_logs WHERE user_id = ? ORDER BY sleep_at DESC, id DESC LIMIT 60', [
-      userId,
-    ]),
-    sem
-      ? queryAll(
-          `SELECT a.date, s.code, s.name
-           FROM attendance_logs a
-           JOIN subjects s ON s.id = a.subject_id
-           WHERE a.user_id = ? AND a.semester_id = ? AND a.status = 'missed' AND a.start_time != '' AND a.start_time < '10:30'`,
-          [userId, sem.id]
-        )
-      : Promise.resolve([]),
-  ]);
-
+function buildSleepResponse({ activeSessionRow, logs, morningMissed, targetHours, webhookToken }) {
   const activeSession = activeSessionRow || null;
   const completed14 = logs.filter((l) => l.wake_at && l.duration_mins > 0).slice(0, 14);
   const avgDurationMins =
@@ -2392,7 +2427,7 @@ app.get('/api/sleep', async (req, res) => {
     }
   }
 
-  res.json({
+  return {
     activeSession,
     logs,
     targetHours,
@@ -2411,7 +2446,34 @@ app.get('/api/sleep', async (req, res) => {
       goodSleepMissedMorning,
       recentImpacted: recentImpacted.slice(0, 5),
     },
-  });
+  };
+}
+
+app.get('/api/sleep', async (req, res) => {
+  const userId = req.user.id;
+  const [sem, settingsMap, activeSessionRow, logs] = await Promise.all([
+    resolveUserSemester(userId, req.query.semesterId),
+    getUserSettingsMap(userId),
+    queryGet("SELECT * FROM sleep_logs WHERE user_id = ? AND wake_at = '' ORDER BY id DESC LIMIT 1", [
+      userId,
+    ]),
+    queryAll('SELECT * FROM sleep_logs WHERE user_id = ? ORDER BY sleep_at DESC, id DESC LIMIT 60', [
+      userId,
+    ]),
+  ]);
+  const targetHours = Number(settingsMap.sleep_target_hours ?? '7.5') || 7.5;
+  const webhookToken = settingsMap.sleep_webhook_token ?? '';
+  const morningMissed = sem
+    ? await queryAll(
+        `SELECT a.date, s.code, s.name
+         FROM attendance_logs a
+         JOIN subjects s ON s.id = a.subject_id
+         WHERE a.user_id = ? AND a.semester_id = ? AND a.status = 'missed' AND a.start_time != '' AND a.start_time < '10:30'`,
+        [userId, sem.id]
+      )
+    : [];
+
+  res.json(buildSleepResponse({ activeSessionRow, logs, morningMissed, targetHours, webhookToken }));
 });
 
 app.post('/api/sleep/toggle', async (req, res) => {
@@ -3629,6 +3691,365 @@ app.post('/api/import', async (req, res) => {
   res.json({ ok: true });
 });
 
+// ---------------- COMBINED VIEW PAYLOADS (FAST LOADS) ----------------
+app.get('/api/overview', async (req, res) => {
+  const userId = req.user.id;
+  const date = req.query.date ? String(req.query.date) : toLocalDateStr(new Date());
+  const month = req.query.month ? String(req.query.month) : date.slice(0, 7);
+  const [y, m, d] = date.split('-').map(Number);
+  const dayOfWeek = new Date(y, m - 1, d).getDay();
+
+  const sem = await resolveUserSemester(userId, req.query.semesterId);
+  const semId = sem?.id ?? null;
+
+  const [
+    settingsMap,
+    subjects,
+    semLogs,
+    semSlots,
+    dayExams,
+    todos,
+    habits,
+    habitLogs,
+    goals,
+    milestones,
+    transactions,
+    activeSleepRow,
+    sleepLogs,
+    assignments,
+    assignmentFiles,
+  ] = await Promise.all([
+    getUserSettingsMap(userId),
+    semId
+      ? queryAll('SELECT * FROM subjects WHERE user_id = ? AND semester_id = ? ORDER BY name ASC', [
+          userId,
+          semId,
+        ])
+      : Promise.resolve([]),
+    semId
+      ? queryAll(
+          `SELECT a.*, s.name as subject_name, s.code as subject_code, s.color as subject_color
+           FROM attendance_logs a
+           JOIN subjects s ON s.id = a.subject_id
+           WHERE a.user_id = ? AND a.semester_id = ?
+           ORDER BY a.start_time ASC`,
+          [userId, semId]
+        )
+      : Promise.resolve([]),
+    semId
+      ? queryAll(
+          `SELECT t.*, s.name as subject_name, s.code as subject_code, s.color as subject_color, s.instructor as subject_instructor
+           FROM timetable_slots t
+           JOIN subjects s ON s.id = t.subject_id
+           WHERE t.user_id = ? AND t.semester_id = ?
+           ORDER BY t.start_time ASC`,
+          [userId, semId]
+        )
+      : Promise.resolve([]),
+    semId
+      ? queryAll(
+          `SELECT e.*, s.name as subject_name, s.code as subject_code, s.color as subject_color
+           FROM exams e
+           JOIN subjects s ON s.id = e.subject_id
+           WHERE e.user_id = ? AND e.semester_id = ? AND e.date = ?
+           ORDER BY e.start_time ASC`,
+          [userId, semId, date]
+        )
+      : Promise.resolve([]),
+    queryAll(
+      `SELECT t.*, s.name as subject_name, s.code as subject_code, s.color as subject_color
+       FROM todos t
+       LEFT JOIN subjects s ON s.id = t.subject_id AND s.user_id = t.user_id
+       WHERE t.user_id = ?
+       ORDER BY t.completed ASC,
+         CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END ASC,
+         CASE WHEN t.due_date = '' THEN '9999-99-99' ELSE t.due_date END ASC,
+         t.id DESC`,
+      [userId]
+    ),
+    queryAll('SELECT * FROM habits WHERE user_id = ? ORDER BY id ASC', [userId]),
+    queryAll(
+      `SELECT hl.habit_id, hl.date
+       FROM habit_logs hl
+       JOIN habits h ON h.id = hl.habit_id
+       WHERE h.user_id = ?
+       ORDER BY hl.date DESC`,
+      [userId]
+    ),
+    queryAll('SELECT * FROM goals WHERE user_id = ? ORDER BY pinned DESC, status ASC, id DESC', [
+      userId,
+    ]),
+    queryAll(
+      `SELECT gm.*
+       FROM goal_milestones gm
+       JOIN goals g ON g.id = gm.goal_id
+       WHERE g.user_id = ?
+       ORDER BY gm.sort_order ASC, gm.id ASC`,
+      [userId]
+    ),
+    queryAll(
+      'SELECT * FROM transactions WHERE user_id = ? AND date LIKE ? ORDER BY date DESC, id DESC',
+      [userId, `${month}-%`]
+    ),
+    queryGet("SELECT * FROM sleep_logs WHERE user_id = ? AND wake_at = '' ORDER BY id DESC LIMIT 1", [
+      userId,
+    ]),
+    queryAll('SELECT * FROM sleep_logs WHERE user_id = ? ORDER BY sleep_at DESC, id DESC LIMIT 60', [
+      userId,
+    ]),
+    semId
+      ? queryAll(
+          `SELECT a.*, s.name as subject_name, s.code as subject_code, s.color as subject_color
+           FROM assignments a
+           JOIN subjects s ON s.id = a.subject_id
+           WHERE a.user_id = ? AND a.semester_id = ?
+           ORDER BY
+             CASE a.status WHEN 'in_progress' THEN 0 WHEN 'pending' THEN 1 WHEN 'submitted' THEN 2 ELSE 3 END ASC,
+             CASE WHEN a.due_date = '' THEN '9999-99-99' ELSE a.due_date END ASC,
+             a.id DESC`,
+          [userId, semId]
+        )
+      : Promise.resolve([]),
+    semId
+      ? queryAll(
+          `SELECT * FROM subject_files WHERE user_id = ? AND semester_id = ? AND assignment_id IS NOT NULL ORDER BY created_at DESC, id DESC`,
+          [userId, semId]
+        )
+      : Promise.resolve([]),
+  ]);
+
+  // Daily schedule
+  const daySlots = semSlots.filter((s) => s.day_of_week === dayOfWeek);
+  const dayLogs = semLogs.filter((l) => l.date === date);
+  const daily = { date, dayOfWeek, items: buildDayItems(daySlots, dayLogs, dayExams) };
+
+  // Subjects + attendance stats
+  const attCountsBySub = {};
+  const slotCountsBySub = {};
+  for (const sl of semSlots) {
+    slotCountsBySub[sl.subject_id] = (slotCountsBySub[sl.subject_id] || 0) + 1;
+  }
+  const morningMissed = [];
+  for (const l of semLogs) {
+    const entry = (attCountsBySub[l.subject_id] ||= { attended: 0, missed: 0, cancelled: 0 });
+    if (l.status === 'attended') entry.attended++;
+    else if (l.status === 'missed') {
+      entry.missed++;
+      if (l.start_time && l.start_time < '10:30') {
+        morningMissed.push({ date: l.date, code: l.subject_code, name: l.subject_name });
+      }
+    } else if (l.status === 'cancelled') entry.cancelled++;
+  }
+  const enrichedSubjects = subjects.map((sub) => {
+    const c = attCountsBySub[sub.id] || { attended: 0, missed: 0, cancelled: 0 };
+    return {
+      ...sub,
+      semester_id: sem?.sem_number ?? 1,
+      weeklySlots: slotCountsBySub[sub.id] || 0,
+      stats: computeAttendanceStats(c.attended, c.missed, c.cancelled, sub.target_pct),
+    };
+  });
+
+  // Habits
+  const habitMap = {};
+  for (const hl of habitLogs) {
+    if (!habitMap[hl.habit_id]) habitMap[hl.habit_id] = [];
+    habitMap[hl.habit_id].push(hl.date);
+  }
+  const enrichedHabits = habits.map((h) => {
+    const dates = habitMap[h.id] || [];
+    const set = new Set(dates);
+    return {
+      ...h,
+      dates,
+      completedToday: set.has(date),
+      streak: computeStreak(set, date),
+    };
+  });
+
+  // Goals
+  const mMap = {};
+  for (const ms of milestones) {
+    if (!mMap[ms.goal_id]) mMap[ms.goal_id] = [];
+    mMap[ms.goal_id].push(ms);
+  }
+  const enrichedGoals = goals.map((g) => ({ ...g, milestones: mMap[g.id] || [] }));
+
+  // Transactions
+  let totalExpense = 0;
+  let totalIncome = 0;
+  const byCategory = {};
+  const byDay = {};
+  for (const r of transactions) {
+    if (r.type === 'expense') {
+      totalExpense += Number(r.amount);
+      byCategory[r.category] = (byCategory[r.category] || 0) + Number(r.amount);
+      byDay[r.date] = (byDay[r.date] || 0) + Number(r.amount);
+    } else {
+      totalIncome += Number(r.amount);
+    }
+  }
+  const txPayload = {
+    transactions,
+    summary: {
+      totalExpense: Math.round(totalExpense * 100) / 100,
+      totalIncome: Math.round(totalIncome * 100) / 100,
+      byCategory,
+      byDay,
+    },
+  };
+
+  // Sleep
+  const sleep = buildSleepResponse({
+    activeSessionRow: activeSleepRow,
+    logs: sleepLogs,
+    morningMissed,
+    targetHours: Number(settingsMap.sleep_target_hours ?? '7.5') || 7.5,
+    webhookToken: settingsMap.sleep_webhook_token ?? '',
+  });
+
+  // Assignments
+  const fileMap = new Map();
+  for (const f of assignmentFiles) {
+    if (!fileMap.has(f.assignment_id)) fileMap.set(f.assignment_id, []);
+    fileMap.get(f.assignment_id).push(f);
+  }
+  const enrichedAssignments = assignments.map((r) => {
+    const attached = fileMap.get(r.id) || [];
+    return { ...r, semester_id: sem?.sem_number ?? 1, files: attached, fileCount: attached.length };
+  });
+
+  res.json({
+    daily,
+    subjects: enrichedSubjects,
+    todos,
+    habits: enrichedHabits,
+    goals: enrichedGoals,
+    transactions: txPayload,
+    sleep,
+    assignments: enrichedAssignments,
+  });
+});
+
+app.get('/api/college', async (req, res) => {
+  const userId = req.user.id;
+  const date = req.query.date ? String(req.query.date) : toLocalDateStr(new Date());
+  const weekStart = req.query.weekStart ? String(req.query.weekStart) : toLocalDateStr(new Date());
+  const [y, m, d] = date.split('-').map(Number);
+  const dayOfWeek = new Date(y, m - 1, d).getDay();
+
+  const [sy, sm, sd] = weekStart.split('-').map(Number);
+  const weekDates = [];
+  for (let i = 0; i < 7; i++) {
+    const dt = new Date(sy, sm - 1, sd + i);
+    const iso = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+    weekDates.push({ date: iso, dayOfWeek: dt.getDay() });
+  }
+  const weekEnd = weekDates[weekDates.length - 1].date;
+
+  const sem = await resolveUserSemester(userId, req.query.semesterId);
+  if (!sem) {
+    return res.json({
+      subjects: [],
+      slots: [],
+      daily: { date, dayOfWeek, items: [] },
+      week: { startDate: weekStart, endDate: weekEnd, days: weekDates.map((wd) => ({ ...wd, items: [] })) },
+      logs: [],
+    });
+  }
+
+  const [subjects, slots, semLogs, exams] = await Promise.all([
+    queryAll('SELECT * FROM subjects WHERE user_id = ? AND semester_id = ? ORDER BY name ASC', [
+      userId,
+      sem.id,
+    ]),
+    queryAll(
+      `SELECT t.*, s.name as subject_name, s.code as subject_code, s.color as subject_color, s.instructor as subject_instructor
+       FROM timetable_slots t
+       JOIN subjects s ON s.id = t.subject_id
+       WHERE t.user_id = ? AND t.semester_id = ?
+       ORDER BY t.day_of_week ASC, t.start_time ASC`,
+      [userId, sem.id]
+    ),
+    queryAll(
+      `SELECT a.*, s.name as subject_name, s.code as subject_code, s.color as subject_color
+       FROM attendance_logs a
+       JOIN subjects s ON s.id = a.subject_id
+       WHERE a.user_id = ? AND a.semester_id = ?
+       ORDER BY a.date DESC, a.start_time DESC`,
+      [userId, sem.id]
+    ),
+    queryAll(
+      `SELECT e.*, s.name as subject_name, s.code as subject_code, s.color as subject_color
+       FROM exams e
+       JOIN subjects s ON s.id = e.subject_id
+       WHERE e.user_id = ? AND e.semester_id = ? AND (e.date = ? OR (e.date >= ? AND e.date <= ?))
+       ORDER BY e.start_time ASC`,
+      [userId, sem.id, date, weekStart, weekEnd]
+    ),
+  ]);
+
+  const attCountsBySub = {};
+  const slotCountsBySub = {};
+  for (const sl of slots) {
+    slotCountsBySub[sl.subject_id] = (slotCountsBySub[sl.subject_id] || 0) + 1;
+  }
+  for (const l of semLogs) {
+    const entry = (attCountsBySub[l.subject_id] ||= { attended: 0, missed: 0, cancelled: 0 });
+    if (l.status === 'attended') entry.attended++;
+    else if (l.status === 'missed') entry.missed++;
+    else if (l.status === 'cancelled') entry.cancelled++;
+  }
+
+  const enrichedSubjects = subjects.map((sub) => {
+    const c = attCountsBySub[sub.id] || { attended: 0, missed: 0, cancelled: 0 };
+    return {
+      ...sub,
+      semester_id: sem.sem_number,
+      weeklySlots: slotCountsBySub[sub.id] || 0,
+      stats: computeAttendanceStats(c.attended, c.missed, c.cancelled, sub.target_pct),
+    };
+  });
+
+  const sortedDayLogs = semLogs
+    .filter((l) => l.date === date)
+    .sort((a, b) => String(a.start_time).localeCompare(String(b.start_time)));
+
+  const daily = {
+    date,
+    dayOfWeek,
+    items: buildDayItems(
+      slots.filter((s) => s.day_of_week === dayOfWeek),
+      sortedDayLogs,
+      exams.filter((e) => e.date === date)
+    ),
+  };
+
+  const week = {
+    startDate: weekStart,
+    endDate: weekEnd,
+    days: weekDates.map((wd) => ({
+      date: wd.date,
+      dayOfWeek: wd.dayOfWeek,
+      items: buildDayItems(
+        slots.filter((s) => s.day_of_week === wd.dayOfWeek),
+        semLogs
+          .filter((l) => l.date === wd.date)
+          .sort((a, b) => String(a.start_time).localeCompare(String(b.start_time))),
+        exams.filter((e) => e.date === wd.date)
+      ),
+    })),
+  };
+
+  res.json({
+    subjects: enrichedSubjects,
+    slots,
+    daily,
+    week,
+    logs: semLogs.slice(0, 500),
+  });
+});
+
 // Clean JSON error handler for /api routes
 app.use('/api', (err, _req, res, _next) => {
   console.error('API Error:', err);
@@ -3644,6 +4065,20 @@ if (fs.existsSync(distDir)) {
   });
 }
 
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`DayOS server running on http://localhost:${PORT} (db: ${isTurso ? 'turso' : 'sqlite'})`);
 });
+
+function shutdown() {
+  server.close(async () => {
+    await closeDb();
+    process.exit(0);
+  });
+  setTimeout(async () => {
+    await closeDb();
+    process.exit(0);
+  }, 3000).unref();
+}
+
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

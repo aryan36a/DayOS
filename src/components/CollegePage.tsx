@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar,
   CalendarDays,
@@ -25,6 +25,7 @@ import { MissedReasonModal } from './MissedReasonModal';
 import type {
   AppSettings,
   AttendanceLog,
+  CollegeResponse,
   DailyScheduleItem,
   Subject,
   TimetableSlot,
@@ -99,6 +100,8 @@ export function CollegePage({
   const [slots, setSlots] = useState<TimetableSlot[]>([]);
   const [logs, setLogs] = useState<AttendanceLog[]>([]);
   const [historySubjectFilter, setHistorySubjectFilter] = useState<number | 'all'>('all');
+  const [actionError, setActionError] = useState('');
+  const loadSeqRef = useRef(0);
 
   // Subject Modal
   const [showSubjectModal, setShowSubjectModal] = useState(false);
@@ -180,22 +183,16 @@ export function CollegePage({
   }
 
   const loadAll = useCallback(async () => {
-    const [subs, tt, daily, week, hist] = await Promise.all([
-      api.get<Subject[]>(`/api/subjects?semesterId=${semesterId}`),
-      api.get<TimetableSlot[]>(`/api/timetable?semesterId=${semesterId}`),
-      api.get<{ items: DailyScheduleItem[] }>(
-        `/api/attendance?semesterId=${semesterId}&date=${selectedDate}`
-      ),
-      api.get<WeekAttendanceResponse>(
-        `/api/attendance/week?semesterId=${semesterId}&startDate=${weekStart}`
-      ),
-      api.get<AttendanceLog[]>(`/api/attendance?semesterId=${semesterId}`),
-    ]);
-    setSubjects(subs);
-    setSlots(tt);
-    setDailyItems(daily.items);
-    setWeekData(week);
-    setLogs(hist);
+    const seq = ++loadSeqRef.current;
+    const res = await api.get<CollegeResponse>(
+      `/api/college?semesterId=${semesterId}&date=${selectedDate}&weekStart=${weekStart}`
+    );
+    if (seq !== loadSeqRef.current) return;
+    setSubjects(res.subjects);
+    setSlots(res.slots);
+    setDailyItems(res.daily.items);
+    setWeekData(res.week);
+    setLogs(res.logs);
   }, [semesterId, selectedDate, weekStart]);
 
   useEffect(() => {
@@ -214,27 +211,61 @@ export function CollegePage({
     }
     const finalStatus =
       item.status === nextStatus && reasonOverride === undefined ? 'unmarked' : nextStatus;
-    await api.post('/api/attendance/mark', {
-      semesterId,
-      subjectId: item.subjectId,
-      slotId: item.slotId,
-      logId: item.logId,
-      date: dateISO,
-      startTime: item.startTime,
-      endTime: item.endTime,
-      slotType: item.slotType,
-      room: item.room,
-      status: finalStatus,
-      isExtra: item.isExtra,
-      note:
-        reasonOverride !== undefined
-          ? reasonOverride
-          : finalStatus === 'cancelled'
-          ? item.note || 'Cancelled'
-          : '',
-    });
-    await loadAll();
-    onDataChanged();
+    const nextNote =
+      reasonOverride !== undefined
+        ? reasonOverride
+        : finalStatus === 'cancelled'
+        ? item.note || 'Cancelled'
+        : '';
+
+    const matchesItem = (x: DailyScheduleItem) =>
+      item.slotId !== null ? x.slotId === item.slotId : item.logId !== null && x.logId === item.logId;
+
+    setActionError('');
+    if (dateISO === selectedDate) {
+      setDailyItems((prev) =>
+        prev.map((x) => (matchesItem(x) ? { ...x, status: finalStatus, note: nextNote } : x))
+      );
+    }
+    setWeekData((prev) =>
+      prev
+        ? {
+            ...prev,
+            days: prev.days.map((d) =>
+              d.date === dateISO
+                ? {
+                    ...d,
+                    items: d.items.map((x) =>
+                      matchesItem(x) ? { ...x, status: finalStatus, note: nextNote } : x
+                    ),
+                  }
+                : d
+            ),
+          }
+        : prev
+    );
+
+    try {
+      await api.post('/api/attendance/mark', {
+        semesterId,
+        subjectId: item.subjectId,
+        slotId: item.slotId,
+        logId: item.logId,
+        date: dateISO,
+        startTime: item.startTime,
+        endTime: item.endTime,
+        slotType: item.slotType,
+        room: item.room,
+        status: finalStatus,
+        isExtra: item.isExtra,
+        note: nextNote,
+      });
+      await loadAll();
+      onDataChanged();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Failed to save attendance');
+      await loadAll();
+    }
   }
 
   async function handleSaveDayOverride(e: React.FormEvent) {
@@ -470,6 +501,11 @@ export function CollegePage({
       </div>
 
       {/* Sub-tabs */}
+      {actionError && (
+        <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-2 text-xs text-rose-300">
+          {actionError}
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-1 border-b border-white/[0.08] pb-2">
         {[
           { key: 'daily', label: 'Daily Check-In', icon: Calendar },
