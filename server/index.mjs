@@ -828,6 +828,90 @@ app.post('/api/semesters/:id/activate', async (req, res) => {
   res.json({ ok: true, activeSemester: semNumber });
 });
 
+app.post('/api/semesters/:id/transition', async (req, res) => {
+  const userId = req.user.id;
+  const currentSemNum = Number(req.params.id);
+  const {
+    targetSemesterNumber = currentSemNum + 1,
+    sgpa,
+    credits,
+    endDate = toLocalDateStr(new Date()),
+    startDate = toLocalDateStr(new Date()),
+    notes,
+  } = req.body || {};
+
+  const currentSem = await queryGet(
+    'SELECT * FROM semesters WHERE user_id = ? AND sem_number = ?',
+    [userId, currentSemNum]
+  );
+  if (!currentSem) return res.status(404).json({ error: 'Current semester not found' });
+
+  const targetNum = Number(targetSemesterNumber);
+  if (!Number.isInteger(targetNum) || targetNum < 1 || targetNum === currentSemNum) {
+    return res.status(400).json({ error: 'Invalid target semester number' });
+  }
+
+  let targetSem = await queryGet(
+    'SELECT * FROM semesters WHERE user_id = ? AND sem_number = ?',
+    [userId, targetNum]
+  );
+
+  await withTransaction(async (tx) => {
+    await runSql(
+      `UPDATE semesters
+       SET status = 'completed',
+           sgpa = ?,
+           credits = ?,
+           end_date = ?,
+           notes = ?
+       WHERE id = ? AND user_id = ?`,
+      [
+        sgpa === '' || sgpa === null ? null : sgpa !== undefined ? Number(sgpa) : currentSem.sgpa,
+        credits === '' || credits === null
+          ? null
+          : credits !== undefined
+          ? Number(credits)
+          : currentSem.credits,
+        endDate || currentSem.end_date,
+        notes !== undefined ? String(notes) : currentSem.notes,
+        currentSem.id,
+        userId,
+      ],
+      tx
+    );
+
+    if (!targetSem) {
+      await runSql(
+        `INSERT INTO semesters (user_id, sem_number, name, status, start_date)
+         VALUES (?, ?, ?, 'active', ?)`,
+        [userId, targetNum, `Semester ${targetNum}`, startDate || ''],
+        tx
+      );
+      const totalRow = await queryGet(
+        'SELECT MAX(sem_number) as max_sem FROM semesters WHERE user_id = ?',
+        [userId],
+        tx
+      );
+      if (totalRow?.max_sem) {
+        await setUserSetting(userId, 'total_semesters', String(totalRow.max_sem), tx);
+      }
+    } else {
+      await runSql(
+        `UPDATE semesters
+         SET status = 'active',
+             start_date = CASE WHEN ? != '' THEN ? ELSE start_date END
+         WHERE id = ? AND user_id = ?`,
+        [startDate || '', startDate || '', targetSem.id, userId],
+        tx
+      );
+    }
+
+    await setUserSetting(userId, 'active_semester', String(targetNum), tx);
+  });
+
+  res.json({ ok: true, completedSemester: currentSemNum, activeSemester: targetNum });
+});
+
 // ---------------- SUBJECTS ----------------
 app.get('/api/subjects', async (req, res) => {
   const userId = req.user.id;

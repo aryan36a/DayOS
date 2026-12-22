@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { Award, CheckCircle2, Clock, ArrowRight, Edit3 } from 'lucide-react';
-import { api } from '../lib/api';
+import { Award, CheckCircle2, Clock, ArrowRight, Edit3, Archive } from 'lucide-react';
+import { api, todayISO } from '../lib/api';
 import { Modal } from './Modal';
 import type { Semester, SemestersResponse } from '../types';
 
@@ -20,6 +20,17 @@ export function SemestersPage({
   const [priorCgpaDraft, setPriorCgpaDraft] = useState(
     data.priorCgpa !== null && data.priorCgpa !== undefined ? String(data.priorCgpa) : '7.03'
   );
+  const [showTransitionModal, setShowTransitionModal] = useState(false);
+  const [transitionForm, setTransitionForm] = useState({
+    targetSemesterNumber: data.activeSemester + 1,
+    sgpa: '',
+    credits: '',
+    endDate: todayISO(),
+    startDate: todayISO(),
+    notes: '',
+  });
+  const [transitionError, setTransitionError] = useState('');
+  const [transitionSaving, setTransitionSaving] = useState(false);
   const [form, setForm] = useState({
     name: '',
     status: 'active' as 'completed' | 'active' | 'upcoming',
@@ -73,6 +84,48 @@ export function SemestersPage({
     onRefresh();
   }
 
+  function openTransitionModal() {
+    const activeSemObj = data.semesters.find((s) => s.id === data.activeSemester);
+    setTransitionForm({
+      targetSemesterNumber: data.activeSemester + 1,
+      sgpa:
+        activeSemObj?.sgpa !== null && activeSemObj?.sgpa !== undefined
+          ? String(activeSemObj.sgpa)
+          : '',
+      credits:
+        activeSemObj?.credits !== null && activeSemObj?.credits !== undefined
+          ? String(activeSemObj.credits)
+          : '',
+      endDate: activeSemObj?.end_date || todayISO(),
+      startDate: todayISO(),
+      notes: activeSemObj?.notes || '',
+    });
+    setTransitionError('');
+    setShowTransitionModal(true);
+  }
+
+  async function handleTransitionSemester(e: React.FormEvent) {
+    e.preventDefault();
+    setTransitionSaving(true);
+    setTransitionError('');
+    try {
+      await api.post(`/api/semesters/${data.activeSemester}/transition`, {
+        targetSemesterNumber: Number(transitionForm.targetSemesterNumber),
+        sgpa: transitionForm.sgpa === '' ? null : Number(transitionForm.sgpa),
+        credits: transitionForm.credits === '' ? null : Number(transitionForm.credits),
+        endDate: transitionForm.endDate,
+        startDate: transitionForm.startDate,
+        notes: transitionForm.notes,
+      });
+      setShowTransitionModal(false);
+      onRefresh();
+    } catch (err) {
+      setTransitionError(err instanceof Error ? err.message : 'Failed to transition semester');
+    } finally {
+      setTransitionSaving(false);
+    }
+  }
+
   const pctDegree = Math.round((data.completedCount / Math.max(1, data.totalSemesters)) * 100);
 
   return (
@@ -121,6 +174,13 @@ export function SemestersPage({
               </div>
               <div className="text-[10px] text-zinc-500">Completed</div>
             </div>
+            <button
+              onClick={openTransitionModal}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-white"
+            >
+              <Archive className="h-3.5 w-3.5" />
+              Start New Semester
+            </button>
           </div>
         </div>
 
@@ -380,6 +440,159 @@ export function SemestersPage({
               className="rounded-lg bg-zinc-100 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white"
             >
               Save CGPA
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Archive & Start New Semester Modal */}
+      <Modal
+        open={showTransitionModal}
+        onClose={() => setShowTransitionModal(false)}
+        title={`Archive Sem ${data.activeSemester} & Start New Semester`}
+        subtitle="Marks your current semester as completed and switches DayOS to the next semester. All attendance, subjects, exams, and files stay archived."
+      >
+        <form onSubmit={handleTransitionSemester} className="space-y-3.5">
+          {transitionError && (
+            <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+              {transitionError}
+            </div>
+          )}
+
+          <div className="rounded-lg border border-white/[0.08] bg-[#111115] p-3">
+            <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+              1. Archive Semester {data.activeSemester}
+            </p>
+            <div className="grid grid-cols-3 gap-2.5">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                  Final SGPA (opt)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  max="10"
+                  placeholder="e.g. 8.40"
+                  value={transitionForm.sgpa}
+                  onChange={(e) =>
+                    setTransitionForm({ ...transitionForm, sgpa: e.target.value })
+                  }
+                  className="w-full rounded-lg border border-white/[0.09] bg-[#0b0b0e] px-2.5 py-1.5 font-mono text-xs text-zinc-100"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                  Credits (opt)
+                </label>
+                <input
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  placeholder="22"
+                  value={transitionForm.credits}
+                  onChange={(e) =>
+                    setTransitionForm({ ...transitionForm, credits: e.target.value })
+                  }
+                  className="w-full rounded-lg border border-white/[0.09] bg-[#0b0b0e] px-2.5 py-1.5 font-mono text-xs text-zinc-100"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                  End Date
+                </label>
+                <input
+                  type="date"
+                  value={transitionForm.endDate}
+                  onChange={(e) =>
+                    setTransitionForm({ ...transitionForm, endDate: e.target.value })
+                  }
+                  className="w-full rounded-lg border border-white/[0.09] bg-[#0b0b0e] px-2.5 py-1.5 font-mono text-xs text-zinc-100"
+                />
+              </div>
+            </div>
+            <div className="mt-2.5">
+              <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                Archive Notes (optional)
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. Sem 6 completed, results awaited"
+                value={transitionForm.notes}
+                onChange={(e) =>
+                  setTransitionForm({ ...transitionForm, notes: e.target.value })
+                }
+                className="w-full rounded-lg border border-white/[0.09] bg-[#0b0b0e] px-2.5 py-1.5 text-xs text-zinc-100"
+              />
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-emerald-500/20 bg-emerald-500/[0.05] p-3">
+            <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
+              2. Activate Next Semester
+            </p>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                  Next Semester *
+                </label>
+                <select
+                  value={transitionForm.targetSemesterNumber}
+                  onChange={(e) =>
+                    setTransitionForm({
+                      ...transitionForm,
+                      targetSemesterNumber: Number(e.target.value),
+                    })
+                  }
+                  className="w-full rounded-lg border border-white/[0.09] bg-[#0b0b0e] py-1.5 pl-2.5 pr-7 text-xs text-zinc-100"
+                >
+                  {data.semesters
+                    .filter((s) => s.id !== data.activeSemester)
+                    .map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({s.status})
+                      </option>
+                    ))}
+                  {!data.semesters.some((s) => s.id === data.totalSemesters + 1) && (
+                    <option value={data.totalSemesters + 1}>
+                      Semester {data.totalSemesters + 1} (New)
+                    </option>
+                  )}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                  Start Date
+                </label>
+                <input
+                  type="date"
+                  value={transitionForm.startDate}
+                  onChange={(e) =>
+                    setTransitionForm({ ...transitionForm, startDate: e.target.value })
+                  }
+                  className="w-full rounded-lg border border-white/[0.09] bg-[#0b0b0e] px-2.5 py-1.5 font-mono text-xs text-zinc-100"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setShowTransitionModal(false)}
+              className="rounded-lg px-3 py-1.5 text-xs text-zinc-400 hover:bg-white/[0.05]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={transitionSaving}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white disabled:opacity-50"
+            >
+              {transitionSaving
+                ? 'Switching...'
+                : `Archive Sem ${data.activeSemester} & Start Sem ${transitionForm.targetSemesterNumber}`}
+              <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>
         </form>
