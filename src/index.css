@@ -5,11 +5,20 @@
     color-scheme: dark;
   }
 
+  html, body {
+    overflow-x: hidden;
+    -webkit-tap-highlight-color: transparent;
+  }
+
   body {
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     background-color: #050506;
     color: #fafafa;
     letter-spacing: -0.011em;
+  }
+
+  button, a, select, input, textarea {
+    touch-action: manipulation;
   }
 
   code, pre, .font-mono {
@@ -190,6 +199,20 @@ html.has-custom-cursor embed {
 
 .dayos-cursor-layer[data-pressed='true'][data-mode='text'] .dayos-cursor-core {
   transform: translate(-50%, -50%) scaleY(0.88);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media (pointer: coarse) {
+  .dayos-cursor-layer {
+    display: none !important;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

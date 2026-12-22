@@ -31,28 +31,30 @@ export function Modal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/80 p-0 backdrop-blur-sm sm:items-center sm:p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div
-        className={`w-full ${maxWidth} max-h-[90vh] flex flex-col rounded-xl border border-white/[0.1] bg-[#0b0b0e] shadow-2xl`}
+        className={`w-full ${maxWidth} flex max-h-[92dvh] flex-col rounded-t-2xl border border-white/[0.1] bg-[#0b0b0e] shadow-2xl sm:max-h-[90vh] sm:rounded-xl`}
       >
-        <div className="flex items-start justify-between gap-4 border-b border-white/[0.08] px-5 py-4">
+        <div className="flex items-start justify-between gap-4 border-b border-white/[0.08] px-4 py-3.5 sm:px-5 sm:py-4">
           <div>
             <h3 className="text-sm font-semibold tracking-tight text-zinc-100">{title}</h3>
             {subtitle && <p className="mt-0.5 text-xs text-zinc-400">{subtitle}</p>}
           </div>
           <button
             onClick={onClose}
-            className="rounded-lg p-1 text-zinc-500 transition hover:bg-white/[0.06] hover:text-zinc-200"
+            className="rounded-lg p-1.5 text-zinc-500 transition hover:bg-white/[0.06] hover:text-zinc-200"
             aria-label="Close modal"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="overflow-y-auto px-5 py-4">{children}</div>
+        <div className="overflow-y-auto px-4 py-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:px-5 sm:pb-4">
+          {children}
+        </div>
       </div>
     </div>
   );

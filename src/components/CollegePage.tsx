@@ -521,43 +521,43 @@ export function CollegePage({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
           <button
             onClick={onOpenUpload}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-white/[0.09]"
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] px-3 py-2 text-xs font-medium text-zinc-200 transition hover:bg-white/[0.09] sm:py-1.5"
           >
-            <Upload className="h-3.5 w-3.5" />
+            <Upload className="h-3.5 w-3.5 shrink-0" />
             Upload Timetable
           </button>
           <button
             onClick={() => openSatModal()}
             disabled={slots.length === 0}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-xs font-medium text-sky-300 transition hover:bg-sky-500/20 disabled:opacity-40"
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs font-medium text-sky-300 transition hover:bg-sky-500/20 disabled:opacity-40 sm:py-1.5"
           >
-            <Repeat className="h-3.5 w-3.5" />
+            <Repeat className="h-3.5 w-3.5 shrink-0" />
             Saturday Timetable
           </button>
           <button
             onClick={() => openDayModal(selectedDate)}
             disabled={subjects.length === 0}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#111115] px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-white/20 disabled:opacity-40"
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#111115] px-3 py-2 text-xs font-medium text-zinc-200 transition hover:border-white/20 disabled:opacity-40 sm:py-1.5"
           >
-            <Umbrella className="h-3.5 w-3.5" />
+            <Umbrella className="h-3.5 w-3.5 shrink-0" />
             Holiday / Half Day
           </button>
           <button
             onClick={() => openExtraModal(selectedDate)}
             disabled={subjects.length === 0}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-300 transition hover:bg-amber-500/20 disabled:opacity-40"
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-300 transition hover:bg-amber-500/20 disabled:opacity-40 sm:py-1.5"
           >
-            <Plus className="h-3.5 w-3.5" />
+            <Plus className="h-3.5 w-3.5 shrink-0" />
             Extra Lecture
           </button>
           <button
             onClick={() => setShowSubjectModal(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#111115] px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-white/20"
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#111115] px-3 py-2 text-xs font-medium text-zinc-200 transition hover:border-white/20 sm:py-1.5"
           >
-            <Plus className="h-3.5 w-3.5" />
+            <Plus className="h-3.5 w-3.5 shrink-0" />
             Subject
           </button>
           <button
@@ -566,9 +566,9 @@ export function CollegePage({
               setShowSlotModal(true);
             }}
             disabled={subjects.length === 0}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-white disabled:opacity-40"
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-white disabled:opacity-40 sm:py-1.5"
           >
-            <Plus className="h-3.5 w-3.5" />
+            <Plus className="h-3.5 w-3.5 shrink-0" />
             Add Slot
           </button>
         </div>
@@ -580,7 +580,7 @@ export function CollegePage({
           {actionError}
         </div>
       )}
-      <div className="flex flex-wrap items-center gap-1 border-b border-white/[0.08] pb-2">
+      <div className="no-scrollbar flex items-center gap-1 overflow-x-auto border-b border-white/[0.08] pb-2">
         {[
           { key: 'daily', label: 'Daily Check-In', icon: Calendar },
           { key: 'week-att', label: 'Weekly Attendance', icon: CalendarDays },
@@ -594,7 +594,7 @@ export function CollegePage({
             <button
               key={t.key}
               onClick={() => setSubTab(t.key as typeof subTab)}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap transition ${
                 active
                   ? 'bg-zinc-100 text-zinc-950'
                   : 'text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-200'
@@ -610,8 +610,8 @@ export function CollegePage({
       {/* TAB 1: DAILY CHECK-IN */}
       {subTab === 'daily' && (
         <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0b0b0e] px-4 py-2.5">
-            <div className="flex items-center gap-2">
+          <div className="flex flex-col items-stretch justify-between gap-2.5 rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-3 sm:flex-row sm:items-center sm:px-4 sm:py-2.5">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 onClick={() => setSelectedDate(addDaysISO(selectedDate, -1))}
                 className="rounded-md border border-white/[0.08] bg-[#111115] p-1.5 text-zinc-300 hover:border-white/20"
@@ -652,21 +652,21 @@ export function CollegePage({
               )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
               <button
                 onClick={() => openDayModal(selectedDate)}
                 disabled={subjects.length === 0}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#111115] px-3 py-1.5 text-xs font-medium text-zinc-300 hover:border-white/25 disabled:opacity-40"
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#111115] px-3 py-2 text-xs font-medium text-zinc-300 hover:border-white/25 disabled:opacity-40 sm:py-1.5"
               >
-                <Umbrella className="h-3.5 w-3.5" />
+                <Umbrella className="h-3.5 w-3.5 shrink-0" />
                 Holiday / Half Day
               </button>
               <button
                 onClick={() => openExtraModal(selectedDate)}
                 disabled={subjects.length === 0}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-white/[0.08] disabled:opacity-40"
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-white/[0.08] disabled:opacity-40 sm:py-1.5"
               >
-                <Plus className="h-3.5 w-3.5" />
+                <Plus className="h-3.5 w-3.5 shrink-0" />
                 Extra Lecture
               </button>
             </div>
@@ -773,10 +773,10 @@ export function CollegePage({
                         </span>
                       </div>
                     ) : (
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="grid grid-cols-3 gap-1.5 sm:flex sm:flex-wrap sm:items-center">
                         <button
                           onClick={() => markClass(item, 'attended')}
-                          className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                          className={`inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-2 text-xs font-medium transition sm:py-1.5 ${
                             item.status === 'attended'
                               ? 'border border-emerald-500/40 bg-emerald-500/20 text-emerald-300'
                               : 'border border-white/[0.08] bg-[#111115] text-zinc-400 hover:text-emerald-300'
@@ -787,7 +787,7 @@ export function CollegePage({
                         </button>
                         <button
                           onClick={() => markClass(item, 'missed')}
-                          className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                          className={`inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-2 text-xs font-medium transition sm:py-1.5 ${
                             item.status === 'missed'
                               ? 'border border-rose-500/40 bg-rose-500/20 text-rose-300'
                               : 'border border-white/[0.08] bg-[#111115] text-zinc-400 hover:text-rose-300'
@@ -798,7 +798,7 @@ export function CollegePage({
                         </button>
                         <button
                           onClick={() => markClass(item, 'cancelled')}
-                          className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                          className={`inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-2 text-xs font-medium transition sm:py-1.5 ${
                             item.status === 'cancelled'
                               ? 'border border-white/20 bg-white/10 text-zinc-200'
                               : 'border border-white/[0.08] bg-[#111115] text-zinc-500 hover:text-zinc-300'
