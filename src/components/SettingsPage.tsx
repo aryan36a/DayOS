@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Save, Download, Upload, Shield, CheckCircle2, AlertCircle } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, type UploadProgress } from '../lib/api';
+import { UploadProgressBar } from './UploadProgressBar';
 import type { AppSettings, AuthUser } from '../types';
 
 interface SettingsPageProps {
@@ -32,6 +33,8 @@ export function SettingsPage({
   const [pinForm, setPinForm] = useState({ currentPasscode: '', newPasscode: '' });
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
+  const [restoreProgress, setRestoreProgress] = useState<UploadProgress | null>(null);
+  const [restoreFileName, setRestoreFileName] = useState('');
 
   async function saveSettings(e: React.FormEvent) {
     e.preventDefault();
@@ -84,16 +87,39 @@ export function SettingsPage({
   function importBackup(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
+    e.target.value = '';
+    setMsg('');
+    setErr('');
+    setRestoreFileName(file.name);
+    setRestoreProgress({ loaded: 0, total: file.size || 1, percent: 0 });
     const reader = new FileReader();
+    reader.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) {
+        setRestoreProgress({
+          loaded: ev.loaded,
+          total: ev.total,
+          percent: Math.min(90, Math.round((ev.loaded / ev.total) * 90)),
+        });
+      }
+    };
     reader.onload = async () => {
       try {
+        setRestoreProgress({ loaded: file.size || 1, total: file.size || 1, percent: 100 });
         const parsed = JSON.parse(String(reader.result || '{}'));
         await api.post('/api/import', parsed);
         setMsg('Full backup restored.');
         onUpdated();
       } catch (error) {
         setErr(error instanceof Error ? error.message : 'Invalid backup file');
+      } finally {
+        setRestoreProgress(null);
+        setRestoreFileName('');
       }
+    };
+    reader.onerror = () => {
+      setErr('Failed to read backup file');
+      setRestoreProgress(null);
+      setRestoreFileName('');
     };
     reader.readAsText(file);
   }
@@ -298,34 +324,49 @@ export function SettingsPage({
         </form>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-5">
-        <div>
-          <h2 className="text-sm font-semibold text-zinc-100">Backup & Restore</h2>
-          <p className="text-xs text-zinc-500">
-            Export or restore all semesters, timetable, attendance, tasks, goals, and expenses.
-          </p>
+      <div className="space-y-3 rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="text-sm font-semibold text-zinc-100">Backup & Restore</h2>
+            <p className="text-xs text-zinc-500">
+              Export or restore all semesters, timetable, attendance, tasks, goals, and expenses.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={exportReasons}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#111115] px-3.5 py-1.5 text-xs font-medium text-zinc-200 hover:border-white/25"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export Reasons JSON
+            </button>
+            <button
+              onClick={exportBackup}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#111115] px-3.5 py-1.5 text-xs font-medium text-zinc-200 hover:border-white/25"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export JSON
+            </button>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-zinc-100 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white">
+              <Upload className="h-3.5 w-3.5" />
+              {restoreProgress ? 'Restoring...' : 'Restore JSON'}
+              <input
+                type="file"
+                accept=".json"
+                disabled={Boolean(restoreProgress)}
+                onChange={importBackup}
+                className="hidden"
+              />
+            </label>
+          </div>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <button
-            onClick={exportReasons}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#111115] px-3.5 py-1.5 text-xs font-medium text-zinc-200 hover:border-white/25"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Export Reasons JSON
-          </button>
-          <button
-            onClick={exportBackup}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#111115] px-3.5 py-1.5 text-xs font-medium text-zinc-200 hover:border-white/25"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Export JSON
-          </button>
-          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-zinc-100 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white">
-            <Upload className="h-3.5 w-3.5" />
-            Restore JSON
-            <input type="file" accept=".json" onChange={importBackup} className="hidden" />
-          </label>
-        </div>
+        {restoreProgress && (
+          <UploadProgressBar
+            compact
+            progress={restoreProgress}
+            label={`Restoring ${restoreFileName || 'backup'}...`}
+          />
+        )}
       </div>
     </div>
   );

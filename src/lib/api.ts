@@ -29,6 +29,12 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
   return data as T;
 }
 
+export interface UploadProgress {
+  loaded: number;
+  total: number;
+  percent: number;
+}
+
 export const api = {
   get: <T>(url: string) => request<T>(url),
   post: <T>(url: string, body?: unknown) =>
@@ -36,24 +42,55 @@ export const api = {
   patch: <T>(url: string, body?: unknown) =>
     request<T>(url, { method: 'PATCH', body: JSON.stringify(body ?? {}) }),
   del: <T>(url: string) => request<T>(url, { method: 'DELETE' }),
-  upload: async <T>(url: string, formData: FormData): Promise<T> => {
-    const res = await fetch(url, {
-      method: 'POST',
-      credentials: 'include',
-      body: formData,
+  upload: <T>(
+    url: string,
+    formData: FormData,
+    onProgress?: (progress: UploadProgress) => void
+  ): Promise<T> => {
+    return new Promise<T>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', url, true);
+      xhr.withCredentials = true;
+
+      if (onProgress) {
+        onProgress({ loaded: 0, total: 0, percent: 0 });
+        xhr.upload.addEventListener('progress', (event) => {
+          if (event.lengthComputable && event.total > 0) {
+            const percent = Math.min(100, Math.round((event.loaded / event.total) * 100));
+            onProgress({ loaded: event.loaded, total: event.total, percent });
+          }
+        });
+      }
+
+      xhr.onload = () => {
+        const text = xhr.responseText || '';
+        let data: unknown = {};
+        try {
+          data = text ? JSON.parse(text) : {};
+        } catch {
+          data = { error: text };
+        }
+        if (xhr.status < 200 || xhr.status >= 300) {
+          const msg = (data as { error?: string })?.error || `Upload failed (${xhr.status})`;
+          reject(new ApiError(msg, xhr.status));
+          return;
+        }
+        if (onProgress) {
+          onProgress({ loaded: 1, total: 1, percent: 100 });
+        }
+        resolve(data as T);
+      };
+
+      xhr.onerror = () => {
+        reject(new ApiError('Network error during upload', 0));
+      };
+
+      xhr.onabort = () => {
+        reject(new ApiError('Upload aborted', 0));
+      };
+
+      xhr.send(formData);
     });
-    const text = await res.text();
-    let data: unknown = {};
-    try {
-      data = text ? JSON.parse(text) : {};
-    } catch {
-      data = { error: text };
-    }
-    if (!res.ok) {
-      const msg = (data as { error?: string })?.error || `Upload failed (${res.status})`;
-      throw new ApiError(msg, res.status);
-    }
-    return data as T;
   },
 };
 

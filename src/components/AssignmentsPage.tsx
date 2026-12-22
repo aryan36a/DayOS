@@ -25,9 +25,10 @@ import {
   CheckSquare,
   SlidersHorizontal,
 } from 'lucide-react';
-import { api, formatBytes, formatTime12, todayISO } from '../lib/api';
+import { api, formatBytes, formatTime12, todayISO, type UploadProgress } from '../lib/api';
 import { Modal } from './Modal';
 import { FILE_KIND_META, FilePreviewModal, FileTypeIcon } from './FilePreviewModal';
+import { UploadProgressBar } from './UploadProgressBar';
 import type {
   Assignment,
   AssignmentPriority,
@@ -167,6 +168,15 @@ export function AssignmentsPage({
   const [uploadKind, setUploadKind] = useState<SubjectFileKind>('resource');
   const [uploadAssignmentId, setUploadAssignmentId] = useState<string>('');
   const [uploading, setUploading] = useState(false);
+  const [fsUploadProgress, setFsUploadProgress] = useState<UploadProgress | null>(null);
+  const [fsUploadLabel, setFsUploadLabel] = useState('');
+  const [quickAttachProgress, setQuickAttachProgress] = useState<{
+    assignmentId: number;
+    progress: UploadProgress;
+    label: string;
+  } | null>(null);
+  const [modalUploadProgress, setModalUploadProgress] = useState<UploadProgress | null>(null);
+  const [todoUploadProgress, setTodoUploadProgress] = useState<UploadProgress | null>(null);
   const [fsError, setFsError] = useState('');
 
   // Assignment Create/Edit Modal
@@ -336,7 +346,10 @@ export function AssignmentsPage({
         for (const f of stagedFiles) {
           fd.append('files', f);
         }
-        await api.upload('/api/files/upload', fd);
+        setModalUploadProgress({ loaded: 0, total: 0, percent: 0 });
+        await api.upload('/api/files/upload', fd, (progress) => {
+          setModalUploadProgress(progress);
+        });
       }
 
       setShowModal(false);
@@ -345,6 +358,7 @@ export function AssignmentsPage({
       onDataChanged();
     } finally {
       setSavingAssignment(false);
+      setModalUploadProgress(null);
     }
   }
 
@@ -436,7 +450,10 @@ export function AssignmentsPage({
         for (const f of todoFiles) {
           fd.append('files', f);
         }
-        await api.upload('/api/files/upload', fd);
+        setTodoUploadProgress({ loaded: 0, total: 0, percent: 0 });
+        await api.upload('/api/files/upload', fd, (progress) => {
+          setTodoUploadProgress(progress);
+        });
       }
 
       const addedTitle = todoForm.title.trim();
@@ -448,6 +465,7 @@ export function AssignmentsPage({
       onDataChanged();
     } finally {
       setSavingTodo(false);
+      setTodoUploadProgress(null);
     }
   }
 
@@ -482,22 +500,36 @@ export function AssignmentsPage({
   async function handleQuickAttachChange(e: React.ChangeEvent<HTMLInputElement>) {
     const list = e.target.files;
     if (!list || list.length === 0 || !attachTarget) return;
+    const filesArr = Array.from(list);
     const fd = new FormData();
     fd.append('semesterId', String(semesterId));
     fd.append('subjectId', String(attachTarget.assignment.subject_id));
     fd.append('assignmentId', String(attachTarget.assignment.id));
     fd.append('kind', attachTarget.kind);
-    for (const file of Array.from(list)) {
+    for (const file of filesArr) {
       fd.append('files', file);
     }
+    const targetId = attachTarget.assignment.id;
+    const label =
+      filesArr.length === 1
+        ? `Uploading ${filesArr[0].name}...`
+        : `Uploading ${filesArr.length} files...`;
     e.target.value = '';
     setUploading(true);
+    setQuickAttachProgress({
+      assignmentId: targetId,
+      progress: { loaded: 0, total: 0, percent: 0 },
+      label,
+    });
     try {
-      await api.upload('/api/files/upload', fd);
+      await api.upload('/api/files/upload', fd, (progress) => {
+        setQuickAttachProgress({ assignmentId: targetId, progress, label });
+      });
       await load();
       onDataChanged();
     } finally {
       setUploading(false);
+      setQuickAttachProgress(null);
       setAttachTarget(null);
     }
   }
@@ -507,6 +539,12 @@ export function AssignmentsPage({
     if (filesArr.length === 0 || !fsSubjectId) return;
     setFsError('');
     setUploading(true);
+    const label =
+      filesArr.length === 1
+        ? `Uploading ${filesArr[0].name}...`
+        : `Uploading ${filesArr.length} files...`;
+    setFsUploadLabel(label);
+    setFsUploadProgress({ loaded: 0, total: 0, percent: 0 });
     try {
       const fd = new FormData();
       fd.append('semesterId', String(semesterId));
@@ -519,13 +557,17 @@ export function AssignmentsPage({
       for (const f of filesArr) {
         fd.append('files', f);
       }
-      await api.upload('/api/files/upload', fd);
+      await api.upload('/api/files/upload', fd, (progress) => {
+        setFsUploadProgress(progress);
+      });
       await load();
       onDataChanged();
     } catch (err) {
       setFsError(err instanceof Error ? err.message : 'Upload failed');
     } finally {
       setUploading(false);
+      setFsUploadProgress(null);
+      setFsUploadLabel('');
     }
   }
 
@@ -966,6 +1008,16 @@ export function AssignmentsPage({
             </button>
           </div>
         </div>
+
+        {/* Quick Attach Progress Bar */}
+        {quickAttachProgress?.assignmentId === a.id && (
+          <UploadProgressBar
+            compact
+            progress={quickAttachProgress.progress}
+            label={quickAttachProgress.label}
+            className="mt-2.5"
+          />
+        )}
 
         {/* Attached Files Strip (shown only when files exist to avoid clutter) */}
         {a.files.length > 0 && (
@@ -1533,6 +1585,14 @@ export function AssignmentsPage({
                   </label>
                 </div>
               </div>
+
+              {uploading && fsUploadProgress && (
+                <UploadProgressBar
+                  progress={fsUploadProgress}
+                  label={fsUploadLabel || 'Uploading files...'}
+                  className="mt-3"
+                />
+              )}
             </div>
 
             {fsError && (
@@ -1948,6 +2008,19 @@ export function AssignmentsPage({
                 ))}
               </div>
             )}
+
+            {savingAssignment && modalUploadProgress && (
+              <UploadProgressBar
+                compact
+                progress={modalUploadProgress}
+                label={
+                  stagedFiles.length === 1
+                    ? `Uploading ${stagedFiles[0].name}...`
+                    : `Uploading ${stagedFiles.length} files...`
+                }
+                className="mt-2.5"
+              />
+            )}
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
@@ -2207,22 +2280,32 @@ export function AssignmentsPage({
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
+                      disabled={uploading}
                       onClick={() => triggerQuickAttach(cur, 'resource')}
-                      className="inline-flex items-center gap-1 rounded-md border border-white/[0.1] bg-[#111115] px-2.5 py-1 text-[11px] text-zinc-200 hover:border-white/25"
+                      className="inline-flex items-center gap-1 rounded-md border border-white/[0.1] bg-[#111115] px-2.5 py-1 text-[11px] text-zinc-200 hover:border-white/25 disabled:opacity-40"
                     >
                       <Paperclip className="h-3 w-3" />
                       Add Resource
                     </button>
                     <button
                       type="button"
+                      disabled={uploading}
                       onClick={() => triggerQuickAttach(cur, 'submission')}
-                      className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] text-emerald-300 hover:bg-emerald-500/20"
+                      className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-40"
                     >
                       <Upload className="h-3 w-3" />
                       Upload Solution
                     </button>
                   </div>
                 </div>
+
+                {quickAttachProgress?.assignmentId === cur.id && (
+                  <UploadProgressBar
+                    compact
+                    progress={quickAttachProgress.progress}
+                    label={quickAttachProgress.label}
+                  />
+                )}
 
                 {cur.files.length === 0 ? (
                   <p className="rounded-lg border border-dashed border-white/[0.08] py-4 text-center text-[11px] text-zinc-500">
@@ -2423,6 +2506,19 @@ export function AssignmentsPage({
                     </span>
                   ))}
                 </div>
+              )}
+
+              {savingTodo && todoUploadProgress && (
+                <UploadProgressBar
+                  compact
+                  progress={todoUploadProgress}
+                  label={
+                    todoFiles.length === 1
+                      ? `Uploading ${todoFiles[0].name}...`
+                      : `Uploading ${todoFiles.length} files...`
+                  }
+                  className="mt-2.5"
+                />
               )}
             </div>
 

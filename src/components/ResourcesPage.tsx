@@ -19,9 +19,10 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { api, formatBytes } from '../lib/api';
+import { api, formatBytes, type UploadProgress } from '../lib/api';
 import { Modal } from './Modal';
 import { FILE_KIND_META, FilePreviewModal, FileTypeIcon } from './FilePreviewModal';
+import { UploadProgressBar } from './UploadProgressBar';
 import type { Subject, SubjectFile, SubjectFileKind, SubjectFilesResponse } from '../types';
 
 interface ResourcesPageProps {
@@ -113,6 +114,8 @@ export function ResourcesPage({
   const [currentSubPath, setCurrentSubPath] = useState<string>('Syllabus');
   const [search, setSearch] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
+  const [uploadLabel, setUploadLabel] = useState('');
   const [dragOver, setDragOver] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -262,6 +265,10 @@ export function ResourcesPage({
     if (arr.length === 0) return;
     setErrorMsg('');
     setUploading(true);
+    setUploadLabel(
+      arr.length === 1 ? `Uploading ${arr[0].name}...` : `Uploading ${arr.length} files...`
+    );
+    setUploadProgress({ loaded: 0, total: 0, percent: 0 });
     try {
       const fd = new FormData();
       fd.append('semesterId', String(semesterId));
@@ -269,13 +276,17 @@ export function ResourcesPage({
       fd.append('folderPath', currentSubPath || activeCategory);
       fd.append('kind', activeCategoryDef.defaultKind);
       for (const f of arr) fd.append('files', f);
-      await api.upload('/api/files/upload', fd);
+      await api.upload('/api/files/upload', fd, (progress) => {
+        setUploadProgress(progress);
+      });
       await load();
       onDataChanged();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Upload failed');
     } finally {
       setUploading(false);
+      setUploadProgress(null);
+      setUploadLabel('');
     }
   }
 
@@ -578,6 +589,14 @@ export function ResourcesPage({
                     </label>
                   </div>
                 </div>
+
+                {/* Upload Progress */}
+                {uploading && uploadProgress && (
+                  <UploadProgressBar
+                    progress={uploadProgress}
+                    label={uploadLabel || 'Uploading files...'}
+                  />
+                )}
 
                 {/* Subfolders (if any) */}
                 {explorerView.childFolders.length > 0 && !search.trim() && (

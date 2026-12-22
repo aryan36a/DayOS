@@ -10,8 +10,9 @@ import {
   Download,
   Award,
 } from 'lucide-react';
-import { api, DAY_SHORT, formatTime12, todayISO } from '../lib/api';
+import { api, DAY_SHORT, formatTime12, todayISO, type UploadProgress } from '../lib/api';
 import { Modal } from './Modal';
+import { UploadProgressBar } from './UploadProgressBar';
 import type { Exam, Subject } from '../types';
 
 interface ExamsPageProps {
@@ -74,6 +75,7 @@ export function ExamsPage({
   const [showImport, setShowImport] = useState(false);
   const [importText, setImportText] = useState('');
   const [importError, setImportError] = useState('');
+  const [csvUploadProgress, setCsvUploadProgress] = useState<UploadProgress | null>(null);
 
   const load = useCallback(async () => {
     const [exs, subs] = await Promise.all([
@@ -740,8 +742,26 @@ export function ExamsPage({
                 onChange={(e) => {
                   const file = e.target.files?.[0];
                   if (!file) return;
+                  e.target.value = '';
+                  setCsvUploadProgress({ loaded: 0, total: file.size || 1, percent: 0 });
                   const reader = new FileReader();
-                  reader.onload = () => setImportText(String(reader.result || ''));
+                  reader.onprogress = (ev) => {
+                    if (ev.lengthComputable && ev.total > 0) {
+                      setCsvUploadProgress({
+                        loaded: ev.loaded,
+                        total: ev.total,
+                        percent: Math.min(100, Math.round((ev.loaded / ev.total) * 100)),
+                      });
+                    }
+                  };
+                  reader.onload = () => {
+                    setImportText(String(reader.result || ''));
+                    setCsvUploadProgress(null);
+                  };
+                  reader.onerror = () => {
+                    setImportError('Failed to read CSV file');
+                    setCsvUploadProgress(null);
+                  };
                   reader.readAsText(file);
                 }}
                 className="hidden"
@@ -756,6 +776,10 @@ export function ExamsPage({
               Download Template
             </button>
           </div>
+
+          {csvUploadProgress && (
+            <UploadProgressBar compact progress={csvUploadProgress} label="Reading CSV file..." />
+          )}
 
           <textarea
             rows={7}

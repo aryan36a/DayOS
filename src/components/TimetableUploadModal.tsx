@@ -10,12 +10,14 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { Modal } from './Modal';
+import { UploadProgressBar } from './UploadProgressBar';
 import {
   api,
   DAY_SHORT,
   parseTimetableText,
   SAMPLE_TIMETABLE_CSV,
   type ParsedTimetableRow,
+  type UploadProgress,
 } from '../lib/api';
 
 interface TimetableUploadModalProps {
@@ -40,6 +42,7 @@ export function TimetableUploadModal({
   const [refFileUrl, setRefFileUrl] = useState<string | null>(null);
   const [refIsPdf, setRefIsPdf] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [fileReadProgress, setFileReadProgress] = useState<UploadProgress | null>(null);
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
@@ -60,7 +63,18 @@ export function TimetableUploadModal({
     setSuccessMsg('');
     const file = e.target.files?.[0];
     if (!file) return;
+    e.target.value = '';
+    setFileReadProgress({ loaded: 0, total: file.size || 1, percent: 0 });
     const reader = new FileReader();
+    reader.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) {
+        setFileReadProgress({
+          loaded: ev.loaded,
+          total: ev.total,
+          percent: Math.min(100, Math.round((ev.loaded / ev.total) * 100)),
+        });
+      }
+    };
     reader.onload = () => {
       const content = String(reader.result || '');
       setPasteText(content);
@@ -70,6 +84,11 @@ export function TimetableUploadModal({
       } else {
         setRows(parsed);
       }
+      setFileReadProgress(null);
+    };
+    reader.onerror = () => {
+      setError('Failed to read file.');
+      setFileReadProgress(null);
     };
     reader.readAsText(file);
   }
@@ -212,6 +231,10 @@ export function TimetableUploadModal({
                 className="hidden"
               />
             </label>
+
+            {fileReadProgress && (
+              <UploadProgressBar compact progress={fileReadProgress} label="Reading timetable file..." />
+            )}
 
             <div className="flex flex-col gap-2">
               <textarea
