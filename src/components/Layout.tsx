@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   LayoutDashboard,
   GraduationCap,
@@ -63,6 +63,18 @@ export function Layout({
   children,
 }: LayoutProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [swipeOffset, setSwipeOffset] = useState(0);
+  const [slideDir, setSlideDir] = useState<'left' | 'right' | null>(null);
+  const lastPrimaryPageRef = useRef<PageKey>('overview');
+  const swipeStateRef = useRef<{
+    x: number;
+    y: number;
+    time: number;
+    locked: 'h' | 'v' | null;
+    canPrev: boolean;
+    canNext: boolean;
+  } | null>(null);
+  const drawerTouchRef = useRef<{ y: number; x: number } | null>(null);
 
   const navItems =
     currentUser?.role === 'admin'
@@ -73,6 +85,113 @@ export function Layout({
   const primaryMobileItems = navItems.filter((item) => primaryMobileKeys.includes(item.key));
   const secondaryMobileItems = navItems.filter((item) => !primaryMobileKeys.includes(item.key));
   const isSecondaryActive = secondaryMobileItems.some((item) => item.key === page);
+
+  useEffect(() => {
+    if (primaryMobileKeys.includes(page)) {
+      lastPrimaryPageRef.current = page;
+    }
+  }, [page]);
+
+  function getSwipeTargets(): { prev: PageKey | null; next: PageKey | null } {
+    const idx = primaryMobileKeys.indexOf(page);
+    if (idx !== -1) {
+      return {
+        prev: idx > 0 ? primaryMobileKeys[idx - 1] : null,
+        next: idx < primaryMobileKeys.length - 1 ? primaryMobileKeys[idx + 1] : null,
+      };
+    }
+    return {
+      prev: lastPrimaryPageRef.current || 'overview',
+      next: null,
+    };
+  }
+
+  function shouldIgnoreSwipeTarget(target: EventTarget | null, boundary: HTMLElement): boolean {
+    let el = target as HTMLElement | null;
+    while (el && el !== boundary) {
+      const tag = el.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.dataset.noSwipe === 'true') {
+        return true;
+      }
+      if (el.scrollWidth > el.clientWidth + 4) {
+        const ox = window.getComputedStyle(el).overflowX;
+        if (ox === 'auto' || ox === 'scroll') return true;
+      }
+      el = el.parentElement;
+    }
+    return false;
+  }
+
+  function handleMainTouchStart(e: React.TouchEvent<HTMLElement>) {
+    if (window.innerWidth >= 768 || e.touches.length !== 1 || mobileMenuOpen) {
+      swipeStateRef.current = null;
+      return;
+    }
+    if (shouldIgnoreSwipeTarget(e.target, e.currentTarget)) {
+      swipeStateRef.current = null;
+      return;
+    }
+    const { prev, next } = getSwipeTargets();
+    if (!prev && !next) {
+      swipeStateRef.current = null;
+      return;
+    }
+    const touch = e.touches[0];
+    swipeStateRef.current = {
+      x: touch.clientX,
+      y: touch.clientY,
+      time: Date.now(),
+      locked: null,
+      canPrev: Boolean(prev),
+      canNext: Boolean(next),
+    };
+  }
+
+  function handleMainTouchMove(e: React.TouchEvent<HTMLElement>) {
+    const st = swipeStateRef.current;
+    if (!st || e.touches.length !== 1) return;
+    const touch = e.touches[0];
+    const dx = touch.clientX - st.x;
+    const dy = touch.clientY - st.y;
+
+    if (!st.locked) {
+      if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
+      st.locked = Math.abs(dx) > Math.abs(dy) * 1.3 ? 'h' : 'v';
+    }
+    if (st.locked !== 'h') return;
+
+    if ((dx > 0 && !st.canPrev) || (dx < 0 && !st.canNext)) {
+      setSwipeOffset(Math.max(-14, Math.min(14, dx * 0.08)));
+    } else {
+      setSwipeOffset(Math.max(-44, Math.min(44, dx * 0.28)));
+    }
+  }
+
+  function handleMainTouchEnd(e: React.TouchEvent<HTMLElement>) {
+    const st = swipeStateRef.current;
+    swipeStateRef.current = null;
+    setSwipeOffset(0);
+    if (!st || st.locked !== 'h') return;
+
+    const touch = e.changedTouches[0];
+    if (!touch) return;
+    const dx = touch.clientX - st.x;
+    const dy = touch.clientY - st.y;
+    const dt = Date.now() - st.time;
+
+    if (dt > 600 || Math.abs(dx) < 58 || Math.abs(dx) <= Math.abs(dy) * 1.35) return;
+
+    const { prev, next } = getSwipeTargets();
+    if (dx < 0 && next) {
+      setSlideDir('left');
+      onNavigate(next);
+      window.scrollTo({ top: 0 });
+    } else if (dx > 0 && prev) {
+      setSlideDir('right');
+      onNavigate(prev);
+      window.scrollTo({ top: 0 });
+    }
+  }
 
   return (
     <div className="flex min-h-screen flex-col bg-[#050506] text-zinc-100 pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:pb-0">
@@ -163,8 +282,36 @@ export function Layout({
         </div>
       </header>
 
-      {/* Main Container */}
-      <main className="mx-auto w-full min-w-0 max-w-7xl flex-1 px-3 py-4 sm:px-6 sm:py-6">{children}</main>
+      {/* Main Container (swipe left/right on mobile to switch tabs) */}
+      <main
+        onTouchStart={handleMainTouchStart}
+        onTouchMove={handleMainTouchMove}
+        onTouchEnd={handleMainTouchEnd}
+        onTouchCancel={() => {
+          swipeStateRef.current = null;
+          setSwipeOffset(0);
+        }}
+        className="mx-auto w-full min-w-0 max-w-7xl flex-1 px-3 py-4 sm:px-6 sm:py-6"
+      >
+        <div
+          key={page}
+          onAnimationEnd={() => setSlideDir(null)}
+          style={
+            swipeOffset !== 0
+              ? { transform: `translateX(${swipeOffset}px)`, transition: 'none' }
+              : undefined
+          }
+          className={
+            slideDir === 'left'
+              ? 'animate-slide-from-right'
+              : slideDir === 'right'
+              ? 'animate-slide-from-left'
+              : undefined
+          }
+        >
+          {children}
+        </div>
+      </main>
 
       {/* Mobile Bottom Dock (4 Primary Tabs + More Drawer) */}
       <nav className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-white/[0.08] bg-[#050506]/95 px-1 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] backdrop-blur-md md:hidden">
@@ -212,9 +359,25 @@ export function Layout({
           onClick={() => setMobileMenuOpen(false)}
         >
           <div
-            className="fixed inset-x-0 bottom-[calc(3.75rem+env(safe-area-inset-bottom))] mx-2 rounded-2xl border border-white/[0.1] bg-[#0b0b0e] p-4 shadow-2xl"
+            className="fixed inset-x-0 bottom-[calc(3.75rem+env(safe-area-inset-bottom))] mx-2 overscroll-y-contain rounded-2xl border border-white/[0.1] bg-[#0b0b0e] p-4 pt-2.5 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
+            onTouchStart={(e) => {
+              if (e.touches.length === 1) {
+                drawerTouchRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+              }
+            }}
+            onTouchEnd={(e) => {
+              const start = drawerTouchRef.current;
+              drawerTouchRef.current = null;
+              if (!start || !e.changedTouches[0]) return;
+              const dy = e.changedTouches[0].clientY - start.y;
+              const dx = e.changedTouches[0].clientX - start.x;
+              if (dy > 55 && dy > Math.abs(dx) * 1.3) {
+                setMobileMenuOpen(false);
+              }
+            }}
           >
+            <div className="mx-auto mb-2.5 h-1 w-9 rounded-full bg-white/20" />
             <div className="mb-3 flex items-center justify-between border-b border-white/[0.08] pb-2.5">
               <div>
                 <p className="text-xs font-semibold text-zinc-100">{settings.userName}</p>

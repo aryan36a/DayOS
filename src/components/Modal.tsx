@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
 
 interface ModalProps {
@@ -27,6 +27,8 @@ export function Modal({
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
 
+  const touchRef = useRef<{ x: number; y: number } | null>(null);
+
   if (!open) return null;
 
   return (
@@ -37,20 +39,40 @@ export function Modal({
       }}
     >
       <div
-        className={`w-full ${maxWidth} flex max-h-[92dvh] flex-col rounded-t-2xl border border-white/[0.1] bg-[#0b0b0e] shadow-2xl sm:max-h-[90vh] sm:rounded-xl`}
+        className={`w-full ${maxWidth} flex max-h-[92dvh] flex-col overscroll-y-contain rounded-t-2xl border border-white/[0.1] bg-[#0b0b0e] shadow-2xl sm:max-h-[90vh] sm:rounded-xl`}
       >
-        <div className="flex items-start justify-between gap-4 border-b border-white/[0.08] px-4 py-3.5 sm:px-5 sm:py-4">
-          <div>
-            <h3 className="text-sm font-semibold tracking-tight text-zinc-100">{title}</h3>
-            {subtitle && <p className="mt-0.5 text-xs text-zinc-400">{subtitle}</p>}
+        <div
+          className="border-b border-white/[0.08] px-4 pt-2 pb-3.5 sm:px-5 sm:py-4"
+          onTouchStart={(e) => {
+            if (window.innerWidth < 640 && e.touches.length === 1) {
+              touchRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+            }
+          }}
+          onTouchEnd={(e) => {
+            const start = touchRef.current;
+            touchRef.current = null;
+            if (!start || !e.changedTouches[0]) return;
+            const dy = e.changedTouches[0].clientY - start.y;
+            const dx = e.changedTouches[0].clientX - start.x;
+            if (dy > 55 && dy > Math.abs(dx) * 1.3) {
+              onClose();
+            }
+          }}
+        >
+          <div className="mx-auto mb-2 h-1 w-9 rounded-full bg-white/20 sm:hidden" />
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <h3 className="text-sm font-semibold tracking-tight text-zinc-100">{title}</h3>
+              {subtitle && <p className="mt-0.5 text-xs text-zinc-400">{subtitle}</p>}
+            </div>
+            <button
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-zinc-500 transition hover:bg-white/[0.06] hover:text-zinc-200"
+              aria-label="Close modal"
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
-          <button
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-zinc-500 transition hover:bg-white/[0.06] hover:text-zinc-200"
-            aria-label="Close modal"
-          >
-            <X className="h-4 w-4" />
-          </button>
         </div>
         <div className="overflow-y-auto px-4 py-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:px-5 sm:pb-4">
           {children}

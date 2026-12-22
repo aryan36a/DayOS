@@ -118,6 +118,8 @@ export function CollegePage({
   const [historySubjectFilter, setHistorySubjectFilter] = useState<number | 'all'>('all');
   const [actionError, setActionError] = useState('');
   const loadSeqRef = useRef(0);
+  const dateSwipeRef = useRef<{ x: number; y: number } | null>(null);
+  const weekSwipeRef = useRef<{ x: number; y: number } | null>(null);
 
   // Subject Modal
   const [showSubjectModal, setShowSubjectModal] = useState(false);
@@ -610,7 +612,25 @@ export function CollegePage({
       {/* TAB 1: DAILY CHECK-IN */}
       {subTab === 'daily' && (
         <div className="space-y-3">
-          <div className="flex flex-col items-stretch justify-between gap-2.5 rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-3 sm:flex-row sm:items-center sm:px-4 sm:py-2.5">
+          <div
+            data-no-swipe="true"
+            onTouchStart={(e) => {
+              if (e.touches.length === 1) {
+                dateSwipeRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+              }
+            }}
+            onTouchEnd={(e) => {
+              const start = dateSwipeRef.current;
+              dateSwipeRef.current = null;
+              if (!start || !e.changedTouches[0]) return;
+              const dx = e.changedTouches[0].clientX - start.x;
+              const dy = e.changedTouches[0].clientY - start.y;
+              if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+                setSelectedDate(addDaysISO(selectedDate, dx < 0 ? 1 : -1));
+              }
+            }}
+            className="flex flex-col items-stretch justify-between gap-2.5 rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-3 sm:flex-row sm:items-center sm:px-4 sm:py-2.5"
+          >
             <div className="flex flex-wrap items-center gap-2">
               <button
                 onClick={() => setSelectedDate(addDaysISO(selectedDate, -1))}
@@ -829,7 +849,25 @@ export function CollegePage({
       {subTab === 'week-att' && (
         <div className="space-y-4">
           {/* Week Controls & Live Status Counts */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4">
+          <div
+            data-no-swipe="true"
+            onTouchStart={(e) => {
+              if (e.touches.length === 1) {
+                weekSwipeRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+              }
+            }}
+            onTouchEnd={(e) => {
+              const start = weekSwipeRef.current;
+              weekSwipeRef.current = null;
+              if (!start || !e.changedTouches[0]) return;
+              const dx = e.changedTouches[0].clientX - start.x;
+              const dy = e.changedTouches[0].clientY - start.y;
+              if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+                setWeekStart(addDaysISO(weekStart, dx < 0 ? 7 : -7));
+              }
+            }}
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4"
+          >
             <div className="flex items-center gap-2">
               <button
                 onClick={() => setWeekStart(addDaysISO(weekStart, -7))}

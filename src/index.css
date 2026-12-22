@@ -210,6 +210,36 @@ html.has-custom-cursor embed {
   scrollbar-width: none;
 }
 
+@keyframes dayosSlideFromRight {
+  from {
+    opacity: 0.75;
+    transform: translateX(28px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes dayosSlideFromLeft {
+  from {
+    opacity: 0.75;
+    transform: translateX(-28px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.animate-slide-from-right {
+  animation: dayosSlideFromRight 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.animate-slide-from-left {
+  animation: dayosSlideFromLeft 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 @media (pointer: coarse) {
   .dayos-cursor-layer {
     display: none !important;
