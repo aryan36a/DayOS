@@ -100,12 +100,12 @@ export function Layout({
           </div>
 
           {/* Right Controls */}
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
             <select
               value={selectedSemesterId}
               onChange={(e) => onSelectSemester(Number(e.target.value))}
               aria-label="Select semester"
-              className="rounded-lg border border-white/[0.09] bg-[#0e0e12] px-2.5 py-1.5 text-xs font-medium text-zinc-200 outline-none transition hover:border-white/20 focus:border-white/30"
+              className="max-w-[138px] truncate rounded-lg border border-white/[0.09] bg-[#0e0e12] px-2 py-1.5 text-xs font-medium text-zinc-200 outline-none transition hover:border-white/20 focus:border-white/30 sm:max-w-none sm:px-2.5"
             >
               {semesters.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -164,7 +164,7 @@ export function Layout({
       </header>
 
       {/* Main Container */}
-      <main className="mx-auto w-full max-w-7xl flex-1 px-3 py-4 sm:px-6 sm:py-6">{children}</main>
+      <main className="mx-auto w-full min-w-0 max-w-7xl flex-1 px-3 py-4 sm:px-6 sm:py-6">{children}</main>
 
       {/* Mobile Bottom Dock (4 Primary Tabs + More Drawer) */}
       <nav className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-white/[0.08] bg-[#050506]/95 px-1 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] backdrop-blur-md md:hidden">

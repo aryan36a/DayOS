@@ -426,7 +426,7 @@ export function SleepPage({ semesterId, refreshSignal, onDataChanged }: SleepPag
       {/* 14-Day Sleep Timeline + Morning Lecture Correlation */}
       <div className="grid gap-4 lg:grid-cols-12">
         {/* 14-Day Timeline */}
-        <section className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-5 lg:col-span-7">
+        <section className="min-w-0 rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4 sm:p-5 lg:col-span-7">
           <div className="mb-4 flex items-center justify-between">
             <div>
               <h2 className="text-sm font-semibold text-zinc-100">14-Day Sleep Timeline</h2>
@@ -479,7 +479,7 @@ export function SleepPage({ semesterId, refreshSignal, onDataChanged }: SleepPag
         </section>
 
         {/* Morning Lecture Correlation */}
-        <section className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-5 lg:col-span-5">
+        <section className="min-w-0 rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4 sm:p-5 lg:col-span-5">
           <div className="mb-3 flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 text-amber-300" />
             <div>

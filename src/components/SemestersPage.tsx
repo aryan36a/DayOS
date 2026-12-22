@@ -463,7 +463,7 @@ export function SemestersPage({
             <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
               1. Archive Semester {data.activeSemester}
             </p>
-            <div className="grid grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
               <div>
                 <label className="mb-1 block text-[11px] font-medium text-zinc-400">
                   Final SGPA (opt)

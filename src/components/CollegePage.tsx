@@ -1670,7 +1670,7 @@ export function CollegePage({
         subtitle="Automatically cancels scheduled lectures for a full day or half day without hurting your attendance %."
       >
         <form onSubmit={handleSaveDayOverride} className="space-y-3.5">
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-[11px] font-medium text-zinc-400">Date *</label>
               <input
@@ -1917,7 +1917,7 @@ export function CollegePage({
               ))}
             </select>
           </div>
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
               <label className="mb-1 block text-[11px] font-medium text-zinc-400">Day</label>
               <select
@@ -2031,7 +2031,7 @@ export function CollegePage({
             </select>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
               <label className="mb-1 block text-[11px] font-medium text-zinc-400">Date *</label>
               <input
@@ -2144,7 +2144,7 @@ export function CollegePage({
         subtitle="Assign an entire weekday's schedule to a Saturday for makeup or swapped college days."
       >
         <form onSubmit={handleSaveSatOverride} className="space-y-3.5">
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-[11px] font-medium text-zinc-400">
                 Saturday Date *

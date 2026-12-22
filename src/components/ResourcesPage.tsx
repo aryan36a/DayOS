@@ -431,7 +431,7 @@ export function ResourcesPage({
         /* Clean 2-Pane Subject -> Files Explorer */
         <div className="grid gap-4 lg:grid-cols-12">
           {/* Left Pane: Subject List */}
-          <aside className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-3 lg:col-span-4">
+          <aside className="min-w-0 rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-3 lg:col-span-4">
             <div className="mb-2.5 flex items-center justify-between px-1">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
                 Subjects · {activeCategoryDef.shortLabel}
@@ -501,7 +501,7 @@ export function ResourcesPage({
               setDragOver(false);
               if (e.dataTransfer.files?.length) uploadFiles(e.dataTransfer.files);
             }}
-            className={`space-y-4 rounded-xl border bg-[#0b0b0e] p-4 transition lg:col-span-8 ${
+            className={`min-w-0 space-y-4 rounded-xl border bg-[#0b0b0e] p-4 transition lg:col-span-8 ${
               dragOver ? 'border-zinc-200 bg-white/[0.03]' : 'border-white/[0.08]'
             }`}
           >
@@ -653,9 +653,9 @@ export function ResourcesPage({
                     {explorerView.files.map((f) => (
                       <div
                         key={f.id}
-                        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs transition hover:bg-white/[0.025]"
+                        className="flex flex-col gap-2.5 px-4 py-3 text-xs transition hover:bg-white/[0.025] sm:flex-row sm:items-center sm:justify-between"
                       >
-                        <div className="flex min-w-0 flex-1 items-center gap-3">
+                        <div className="flex min-w-0 items-center gap-3 sm:flex-1">
                           <FileTypeIcon file={f} />
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-2">
@@ -685,7 +685,7 @@ export function ResourcesPage({
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-1">
+                        <div className="flex shrink-0 items-center gap-1 self-end sm:self-auto">
                           <button
                             onClick={() => setPreviewFile(f)}
                             className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-[#111115] px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:border-white/25"

@@ -269,7 +269,7 @@ export function ExamsPage({
       return (
         <button
           onClick={() => openAddModal(subjectId, examType)}
-          className="rounded border border-dashed border-white/[0.08] px-2 py-1 text-[10px] text-zinc-600 transition hover:border-white/25 hover:text-zinc-300"
+          className="whitespace-nowrap rounded border border-dashed border-white/[0.08] px-2 py-1 text-[10px] text-zinc-600 transition hover:border-white/25 hover:text-zinc-300"
         >
           + {examType}
         </button>
@@ -306,7 +306,7 @@ export function ExamsPage({
           setScoreDraft(hasScore ? String(ex.obtained_marks) : '');
         }}
         title="Click to enter / edit marks"
-        className={`rounded-md border px-2 py-1 font-mono text-[11px] transition ${
+        className={`whitespace-nowrap rounded-md border px-2 py-1 font-mono text-[11px] transition ${
           hasScore
             ? pct >= 75
               ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
@@ -401,16 +401,16 @@ export function ExamsPage({
           </p>
         ) : (
           <div className="overflow-x-auto rounded-lg border border-white/[0.07]">
-            <table className="w-full text-left text-xs">
+            <table className="w-full min-w-[640px] text-left text-xs">
               <thead className="bg-[#111115] font-mono text-[10px] uppercase text-zinc-400">
                 <tr>
-                  <th className="px-3 py-2.5">Subject</th>
-                  <th className="px-3 py-2.5">CCE1</th>
-                  <th className="px-3 py-2.5">CCE2</th>
-                  <th className="px-3 py-2.5">CCE3</th>
-                  <th className="px-3 py-2.5">Endsem / Other</th>
-                  <th className="px-3 py-2.5">Total</th>
-                  <th className="px-3 py-2.5 text-right">%</th>
+                  <th className="min-w-[170px] px-3 py-2.5">Subject</th>
+                  <th className="whitespace-nowrap px-3 py-2.5">CCE1</th>
+                  <th className="whitespace-nowrap px-3 py-2.5">CCE2</th>
+                  <th className="whitespace-nowrap px-3 py-2.5">CCE3</th>
+                  <th className="whitespace-nowrap px-3 py-2.5">Endsem / Other</th>
+                  <th className="whitespace-nowrap px-3 py-2.5">Total</th>
+                  <th className="whitespace-nowrap px-3 py-2.5 text-right">%</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/[0.06] bg-[#08080a]">
@@ -602,7 +602,7 @@ export function ExamsPage({
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
               <label className="mb-1 block text-[11px] font-medium text-zinc-400">Date *</label>
               <input
@@ -635,7 +635,7 @@ export function ExamsPage({
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
               <label className="mb-1 block text-[11px] font-medium text-zinc-400">Room</label>
               <input

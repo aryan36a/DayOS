@@ -852,8 +852,8 @@ export function AssignmentsPage({
         key={a.id}
         className="rounded-lg border border-white/[0.07] bg-[#08080a] p-3 transition hover:border-white/[0.16]"
       >
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0 flex-1 space-y-1">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div className="w-full min-w-0 space-y-1.5 sm:flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <button
                 onClick={() => cycleStatus(a)}
@@ -947,7 +947,7 @@ export function AssignmentsPage({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1.5 sm:shrink-0">
             {hasPs && (
               <button
                 type="button"
@@ -1389,7 +1389,7 @@ export function AssignmentsPage({
         /* ---------------- SUBJECT-WISE FILESYSTEM TAB ---------------- */
         <div className="grid gap-4 lg:grid-cols-12">
           {/* Left Pane: Subject Directory Sidebar */}
-          <aside className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4 lg:col-span-4">
+          <aside className="min-w-0 rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4 lg:col-span-4">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
                 Subject Directories
@@ -1459,7 +1459,7 @@ export function AssignmentsPage({
           </aside>
 
           {/* Right Pane: Active Subject Explorer */}
-          <section className="space-y-4 rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4 lg:col-span-8">
+          <section className="min-w-0 space-y-4 rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4 lg:col-span-8">
             {/* Breadcrumb & Actions */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.07] pb-3">
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -2399,7 +2399,7 @@ export function AssignmentsPage({
               />
             </div>
 
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div>
                 <label className="mb-1 block text-[11px] font-medium text-zinc-400">
                   Completion Date

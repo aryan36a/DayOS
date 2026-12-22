@@ -221,7 +221,7 @@ export function GoalsPage({
             return (
               <div
                 key={g.id}
-                className="flex flex-col justify-between rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4"
+                className="flex min-w-0 flex-col justify-between rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4"
               >
                 <div>
                   <div className="flex items-start justify-between gap-3">

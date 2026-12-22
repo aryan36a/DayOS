@@ -285,20 +285,20 @@ export function OverviewPage({
       </div>
 
       {/* 4 Summary Cards */}
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-4">
         <button
           onClick={() => onNavigate('college')}
-          className="flex items-center justify-between rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4 text-left transition hover:border-white/20"
+          className="col-span-2 flex min-w-0 items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4 text-left transition hover:border-white/20 sm:col-span-1"
         >
-          <div>
+          <div className="min-w-0">
             <div className="flex items-center gap-1.5 text-[11px] text-zinc-500">
-              <GraduationCap className="h-3.5 w-3.5" />
+              <GraduationCap className="h-3.5 w-3.5 shrink-0" />
               Sem {semesterId} Attendance
             </div>
             <div className="mt-1.5 font-mono text-xl font-semibold tabular-nums text-zinc-100">
               {aggregate.conducted > 0 ? `${aggregate.percentage}%` : '—'}
             </div>
-            <div className="mt-1 text-[11px] text-zinc-500">
+            <div className="mt-1 truncate text-[11px] text-zinc-500">
               {aggregate.conducted === 0 ? (
                 `${subjects.length} subjects · ${aggregate.targetPct}% target`
               ) : aggregate.mustAttend > 0 ? (
@@ -319,48 +319,48 @@ export function OverviewPage({
 
         <button
           onClick={() => onNavigate('todos')}
-          className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4 text-left transition hover:border-white/20"
+          className="min-w-0 rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4 text-left transition hover:border-white/20"
         >
           <div className="flex items-center gap-1.5 text-[11px] text-zinc-500">
-            <CheckSquare className="h-3.5 w-3.5" />
-            Pending Tasks
+            <CheckSquare className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Pending Tasks</span>
           </div>
           <div className="mt-1.5 font-mono text-xl font-semibold tabular-nums text-zinc-100">
             {todos.filter((t) => !t.completed).length}
           </div>
-          <div className="mt-1 text-[11px] text-zinc-500">
+          <div className="mt-1 truncate text-[11px] text-zinc-500">
             {habits.filter((h) => h.completedToday).length}/{habits.length} habits today
           </div>
         </button>
 
         <button
           onClick={() => onNavigate('goals')}
-          className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4 text-left transition hover:border-white/20"
+          className="min-w-0 rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4 text-left transition hover:border-white/20"
         >
           <div className="flex items-center gap-1.5 text-[11px] text-zinc-500">
-            <Target className="h-3.5 w-3.5" />
-            Active Goals
+            <Target className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Active Goals</span>
           </div>
           <div className="mt-1.5 font-mono text-xl font-semibold tabular-nums text-zinc-100">
             {goals.filter((g) => g.status === 'active').length}
           </div>
-          <div className="mt-1 text-[11px] text-zinc-500">
+          <div className="mt-1 truncate text-[11px] text-zinc-500">
             {goals.filter((g) => g.status === 'completed').length} completed
           </div>
         </button>
 
         <button
           onClick={() => onNavigate('expenses')}
-          className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4 text-left transition hover:border-white/20"
+          className="col-span-2 min-w-0 rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4 text-left transition hover:border-white/20 sm:col-span-1"
         >
           <div className="flex items-center gap-1.5 text-[11px] text-zinc-500">
-            <Wallet className="h-3.5 w-3.5" />
+            <Wallet className="h-3.5 w-3.5 shrink-0" />
             Monthly Spend
           </div>
           <div className="mt-1.5 font-mono text-xl font-semibold tabular-nums text-zinc-100">
             {formatINR(spent, sym)}
           </div>
-          <div className="mt-1 text-[11px] text-zinc-500">
+          <div className="mt-1 truncate text-[11px] text-zinc-500">
             {budgetPct}% of {formatINR(budget, sym)}
           </div>
         </button>
@@ -368,11 +368,11 @@ export function OverviewPage({
 
       {/* Main 2-Column Cockpit */}
       <div className="grid gap-4 lg:grid-cols-12">
-        <div className="space-y-4 lg:col-span-7">
+        <div className="min-w-0 space-y-4 lg:col-span-7">
           {/* Today's Lectures */}
-          <section className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <div className="flex items-center gap-2">
+          <section className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-3.5 sm:p-4">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
                   Today's Schedule
                 </h2>
@@ -384,7 +384,7 @@ export function OverviewPage({
               </div>
               <button
                 onClick={() => onNavigate('college')}
-                className="inline-flex items-center gap-1 text-xs font-medium text-zinc-300 hover:text-white"
+                className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-zinc-300 hover:text-white"
               >
                 Full Timetable <ArrowRight className="h-3 w-3" />
               </button>
@@ -408,19 +408,19 @@ export function OverviewPage({
                 {daily.map((item, idx) => (
                   <div
                     key={`${item.slotId ?? 'x'}-${idx}`}
-                    className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5"
+                    className="flex items-center justify-between gap-2.5 px-3 py-2.5"
                   >
-                    <div className="flex items-center gap-2.5">
+                    <div className="flex min-w-0 flex-1 items-center gap-2.5">
                       <div
-                        className="h-7 w-1 rounded-full"
+                        className="h-7 w-1 shrink-0 rounded-full"
                         style={{ backgroundColor: item.subjectColor }}
                       />
-                      <div>
-                        <div className="text-xs font-medium text-zinc-100">
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-xs font-medium text-zinc-100">
                           {item.subjectCode ? `${item.subjectCode} · ` : ''}
                           {item.subjectName}
                         </div>
-                        <div className="font-mono text-[10px] text-zinc-500">
+                        <div className="truncate font-mono text-[10px] text-zinc-500">
                           {formatTime12(item.startTime)}
                           {item.endTime ? `–${formatTime12(item.endTime)}` : ''} · {item.slotType}
                           {item.room ? ` · ${item.room}` : ''}
@@ -428,14 +428,14 @@ export function OverviewPage({
                         {item.instructor && (
                           <div className="mt-0.5 flex items-center gap-1 text-[11px] text-zinc-400">
                             <User className="h-3 w-3 shrink-0 text-zinc-500" />
-                            <span>{item.instructor}</span>
+                            <span className="truncate">{item.instructor}</span>
                           </div>
                         )}
                       </div>
                     </div>
 
                     {item.isExam ? (
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex shrink-0 items-center gap-1.5">
                         <span className="rounded border border-indigo-400/30 bg-indigo-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-indigo-300">
                           EXAM · {item.examType}
                         </span>
@@ -446,7 +446,7 @@ export function OverviewPage({
                         )}
                       </div>
                     ) : (
-                      <div className="flex items-center gap-1">
+                      <div className="flex shrink-0 items-center gap-1">
                         <button
                           onClick={() => markClass(item, 'attended')}
                           title="Attended"
@@ -512,17 +512,17 @@ export function OverviewPage({
           )}
 
           {/* Upcoming Assignments */}
-          <section className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                <FolderOpen className="h-3.5 w-3.5" />
-                Open Assignments
+          <section className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-3.5 sm:p-4">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h2 className="flex min-w-0 items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">Open Assignments</span>
               </h2>
               <button
                 onClick={() => onNavigate('assignments')}
-                className="inline-flex items-center gap-1 text-xs font-medium text-zinc-300 hover:text-white"
+                className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-zinc-300 hover:text-white"
               >
-                Tracker & Files <ArrowRight className="h-3 w-3" />
+                Tracker &amp; Files <ArrowRight className="h-3 w-3" />
               </button>
             </div>
             {openAssignments.length === 0 ? (
@@ -537,17 +537,17 @@ export function OverviewPage({
                     <button
                       key={a.id}
                       onClick={() => onNavigate('assignments')}
-                      className="flex w-full items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-[#111115] px-3 py-2 text-left text-xs transition hover:border-white/15"
+                      className="flex w-full min-w-0 items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-[#111115] px-3 py-2 text-left text-xs transition hover:border-white/15"
                     >
-                      <div className="flex min-w-0 items-center gap-2">
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
                         <span
                           className="h-2 w-2 shrink-0 rounded-full"
                           style={{ backgroundColor: a.subject_color }}
                         />
-                        <span className="font-mono text-[10px] text-zinc-400">
+                        <span className="shrink-0 font-mono text-[10px] text-zinc-400">
                           {a.subject_code || a.subject_name}
                         </span>
-                        <span className="truncate font-medium text-zinc-200">{a.title}</span>
+                        <span className="min-w-0 truncate font-medium text-zinc-200">{a.title}</span>
                       </div>
                       <div className="flex shrink-0 items-center gap-2 font-mono text-[10px]">
                         {a.fileCount > 0 && (
@@ -570,14 +570,14 @@ export function OverviewPage({
           </section>
 
           {/* Goal Spotlight */}
-          <section className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4">
-            <div className="mb-3 flex items-center justify-between">
+          <section className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-3.5 sm:p-4">
+            <div className="mb-3 flex items-center justify-between gap-2">
               <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
                 Goal Spotlight
               </h2>
               <button
                 onClick={() => onNavigate('goals')}
-                className="inline-flex items-center gap-1 text-xs font-medium text-zinc-300 hover:text-white"
+                className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-zinc-300 hover:text-white"
               >
                 All Goals <ArrowRight className="h-3 w-3" />
               </button>
@@ -590,9 +590,11 @@ export function OverviewPage({
               <div className="space-y-2">
                 {spotlightGoals.map((g) => (
                   <div key={g.id} className="rounded-lg border border-white/[0.06] bg-[#111115] p-3">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-medium text-zinc-200">{g.title}</span>
-                      <span className="font-mono text-zinc-300">{g.progress}%</span>
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="min-w-0 flex-1 truncate font-medium text-zinc-200">
+                        {g.title}
+                      </span>
+                      <span className="shrink-0 font-mono text-zinc-300">{g.progress}%</span>
                     </div>
                     <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-white/[0.07]">
                       <div
@@ -608,16 +610,16 @@ export function OverviewPage({
         </div>
 
         {/* Right Column */}
-        <div className="space-y-4 lg:col-span-5">
+        <div className="min-w-0 space-y-4 lg:col-span-5">
           {/* Quick To-Do */}
-          <section className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4">
-            <div className="mb-3 flex items-center justify-between">
+          <section className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-3.5 sm:p-4">
+            <div className="mb-3 flex items-center justify-between gap-2">
               <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
                 Top Tasks
               </h2>
               <button
                 onClick={() => onNavigate('todos')}
-                className="inline-flex items-center gap-1 text-xs font-medium text-zinc-300 hover:text-white"
+                className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-zinc-300 hover:text-white"
               >
                 Open List <ArrowRight className="h-3 w-3" />
               </button>
@@ -629,11 +631,11 @@ export function OverviewPage({
                 value={quickTask}
                 onChange={(e) => setQuickTask(e.target.value)}
                 placeholder="Quick add task..."
-                className="flex-1 rounded-lg border border-white/[0.09] bg-[#111115] px-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-600 outline-none focus:border-white/25"
+                className="min-w-0 flex-1 rounded-lg border border-white/[0.09] bg-[#111115] px-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-600 outline-none focus:border-white/25"
               />
               <button
                 type="submit"
-                className="rounded-lg bg-zinc-100 px-2.5 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white"
+                className="shrink-0 rounded-lg bg-zinc-100 px-2.5 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white"
               >
                 <Plus className="h-3.5 w-3.5" />
               </button>
@@ -647,12 +649,14 @@ export function OverviewPage({
                   <button
                     key={t.id}
                     onClick={() => toggleTodo(t)}
-                    className="flex w-full items-center gap-2.5 rounded-lg border border-white/[0.06] bg-[#111115] px-3 py-2 text-left text-xs transition hover:border-white/15"
+                    className="flex w-full min-w-0 items-center gap-2.5 rounded-lg border border-white/[0.06] bg-[#111115] px-3 py-2 text-left text-xs transition hover:border-white/15"
                   >
                     <span className="h-3.5 w-3.5 shrink-0 rounded border border-white/25" />
-                    <span className="flex-1 truncate text-zinc-200">{t.title}</span>
+                    <span className="min-w-0 flex-1 truncate text-zinc-200">{t.title}</span>
                     {t.due_date && (
-                      <span className="font-mono text-[10px] text-zinc-500">{t.due_date}</span>
+                      <span className="shrink-0 font-mono text-[10px] text-zinc-500">
+                        {t.due_date}
+                      </span>
                     )}
                   </button>
                 ))}
@@ -661,7 +665,7 @@ export function OverviewPage({
           </section>
 
           {/* Daily Habits */}
-          <section className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4">
+          <section className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-3.5 sm:p-4">
             <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-zinc-400">
               Today's Habits
             </h2>
@@ -673,11 +677,11 @@ export function OverviewPage({
                   <button
                     key={h.id}
                     onClick={() => toggleHabit(h.id)}
-                    className="flex w-full items-center justify-between rounded-lg border border-white/[0.06] bg-[#111115] px-3 py-2 text-xs transition hover:border-white/15"
+                    className="flex w-full min-w-0 items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-[#111115] px-3 py-2 text-xs transition hover:border-white/15"
                   >
-                    <span className="flex items-center gap-2">
+                    <span className="flex min-w-0 flex-1 items-center gap-2">
                       <span
-                        className={`flex h-3.5 w-3.5 items-center justify-center rounded border ${
+                        className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
                           h.completedToday
                             ? 'border-emerald-500 bg-emerald-500 text-zinc-950'
                             : 'border-white/25 text-transparent'
@@ -685,11 +689,15 @@ export function OverviewPage({
                       >
                         <Check className="h-2.5 w-2.5" />
                       </span>
-                      <span className={h.completedToday ? 'text-emerald-300' : 'text-zinc-200'}>
+                      <span
+                        className={`truncate ${
+                          h.completedToday ? 'text-emerald-300' : 'text-zinc-200'
+                        }`}
+                      >
                         {h.title}
                       </span>
                     </span>
-                    <span className="inline-flex items-center gap-1 font-mono text-[11px] text-amber-300">
+                    <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px] text-amber-300">
                       <Flame className="h-3 w-3" />
                       {h.streak}d
                     </span>
@@ -700,7 +708,7 @@ export function OverviewPage({
           </section>
 
           {/* Sleep Pulse Quick Toggle */}
-          <section className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4">
+          <section className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-3.5 sm:p-4">
             <button
               onClick={() => onNavigate('sleep')}
               className="flex min-w-0 items-center gap-2.5 text-left"
@@ -730,14 +738,14 @@ export function OverviewPage({
           </section>
 
           {/* Quick Expense Log */}
-          <section className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4">
-            <div className="mb-3 flex items-center justify-between">
+          <section className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-3.5 sm:p-4">
+            <div className="mb-3 flex items-center justify-between gap-2">
               <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
                 Quick Expense ({sym})
               </h2>
               <button
                 onClick={() => onNavigate('expenses')}
-                className="inline-flex items-center gap-1 text-xs font-medium text-zinc-300 hover:text-white"
+                className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-zinc-300 hover:text-white"
               >
                 Ledger <ArrowRight className="h-3 w-3" />
               </button>
@@ -765,12 +773,12 @@ export function OverviewPage({
                 }}
                 placeholder={sym}
                 disabled={expSaving}
-                className="w-20 rounded-lg border border-white/[0.09] bg-[#111115] px-2.5 py-1.5 font-mono text-xs text-zinc-100 placeholder-zinc-600 disabled:opacity-60"
+                className="w-16 shrink-0 rounded-lg border border-white/[0.09] bg-[#111115] px-2 py-1.5 font-mono text-xs text-zinc-100 placeholder-zinc-600 disabled:opacity-60 sm:w-20 sm:px-2.5"
               />
               <button
                 type="submit"
                 disabled={expSaving}
-                className="rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white disabled:opacity-50"
+                className="shrink-0 rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white disabled:opacity-50"
               >
                 {expSaving ? '...' : 'Add'}
               </button>
@@ -780,8 +788,8 @@ export function OverviewPage({
             {txData.transactions.length > 0 && (
               <div className="mt-3 space-y-1 border-t border-white/[0.06] pt-2.5">
                 {txData.transactions.slice(0, 3).map((t) => (
-                  <div key={t.id} className="flex items-center justify-between text-[11px]">
-                    <span className="truncate text-zinc-300">
+                  <div key={t.id} className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="min-w-0 truncate text-zinc-300">
                       {t.title}{' '}
                       <span className="font-mono text-[10px] text-zinc-500">· {t.date}</span>
                     </span>
