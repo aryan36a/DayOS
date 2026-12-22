@@ -63,6 +63,8 @@ export function Layout({
   children,
 }: LayoutProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [moreEnterFrom, setMoreEnterFrom] = useState<'up' | 'right'>('up');
+  const [drawerDrag, setDrawerDrag] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [swipeOffset, setSwipeOffset] = useState(0);
   const [slideDir, setSlideDir] = useState<'left' | 'right' | null>(null);
   const lastPrimaryPageRef = useRef<PageKey>('overview');
@@ -74,7 +76,13 @@ export function Layout({
     canPrev: boolean;
     canNext: boolean;
   } | null>(null);
-  const drawerTouchRef = useRef<{ y: number; x: number } | null>(null);
+  const drawerTouchRef = useRef<{
+    y: number;
+    x: number;
+    time: number;
+    axis: 'x' | 'y' | null;
+  } | null>(null);
+  const dockTouchRef = useRef<{ x: number; y: number } | null>(null);
 
   const navItems =
     currentUser?.role === 'admin'
@@ -84,6 +92,9 @@ export function Layout({
   const primaryMobileKeys: PageKey[] = ['overview', 'college', 'todos', 'expenses'];
   const primaryMobileItems = navItems.filter((item) => primaryMobileKeys.includes(item.key));
   const secondaryMobileItems = navItems.filter((item) => !primaryMobileKeys.includes(item.key));
+  const academicMoreKeys: PageKey[] = ['assignments', 'resources', 'exams', 'semesters'];
+  const academicMoreItems = secondaryMobileItems.filter((i) => academicMoreKeys.includes(i.key));
+  const systemMoreItems = secondaryMobileItems.filter((i) => !academicMoreKeys.includes(i.key));
   const isSecondaryActive = secondaryMobileItems.some((item) => item.key === page);
 
   useEffect(() => {
@@ -92,17 +103,40 @@ export function Layout({
     }
   }, [page]);
 
-  function getSwipeTargets(): { prev: PageKey | null; next: PageKey | null } {
+  function openMoreMenu(from: 'up' | 'right' = 'up') {
+    setMoreEnterFrom(from);
+    setDrawerDrag({ x: 0, y: 0 });
+    setMobileMenuOpen(true);
+  }
+
+  function navigateWithSlide(nextPage: PageKey, explicitDir?: 'left' | 'right') {
+    if (nextPage === page) return;
+    if (explicitDir) {
+      setSlideDir(explicitDir);
+    } else {
+      const curIdx = primaryMobileKeys.indexOf(page);
+      const nextIdx = primaryMobileKeys.indexOf(nextPage);
+      if (curIdx !== -1 && nextIdx !== -1) {
+        setSlideDir(nextIdx > curIdx ? 'left' : 'right');
+      } else {
+        setSlideDir('left');
+      }
+    }
+    onNavigate(nextPage);
+    window.scrollTo({ top: 0 });
+  }
+
+  function getSwipeTargets(): { prev: PageKey | null; next: PageKey | 'more' | null } {
     const idx = primaryMobileKeys.indexOf(page);
     if (idx !== -1) {
       return {
         prev: idx > 0 ? primaryMobileKeys[idx - 1] : null,
-        next: idx < primaryMobileKeys.length - 1 ? primaryMobileKeys[idx + 1] : null,
+        next: idx < primaryMobileKeys.length - 1 ? primaryMobileKeys[idx + 1] : 'more',
       };
     }
     return {
       prev: lastPrimaryPageRef.current || 'overview',
-      next: null,
+      next: 'more',
     };
   }
 
@@ -161,9 +195,9 @@ export function Layout({
     if (st.locked !== 'h') return;
 
     if ((dx > 0 && !st.canPrev) || (dx < 0 && !st.canNext)) {
-      setSwipeOffset(Math.max(-14, Math.min(14, dx * 0.08)));
+      setSwipeOffset(Math.max(-18, Math.min(18, dx * 0.1)));
     } else {
-      setSwipeOffset(Math.max(-44, Math.min(44, dx * 0.28)));
+      setSwipeOffset(Math.max(-110, Math.min(110, dx * 0.45)));
     }
   }
 
@@ -179,17 +213,17 @@ export function Layout({
     const dy = touch.clientY - st.y;
     const dt = Date.now() - st.time;
 
-    if (dt > 600 || Math.abs(dx) < 58 || Math.abs(dx) <= Math.abs(dy) * 1.35) return;
+    if (dt > 650 || Math.abs(dx) < 52 || Math.abs(dx) <= Math.abs(dy) * 1.25) return;
 
     const { prev, next } = getSwipeTargets();
     if (dx < 0 && next) {
-      setSlideDir('left');
-      onNavigate(next);
-      window.scrollTo({ top: 0 });
+      if (next === 'more') {
+        openMoreMenu('right');
+      } else {
+        navigateWithSlide(next, 'left');
+      }
     } else if (dx > 0 && prev) {
-      setSlideDir('right');
-      onNavigate(prev);
-      window.scrollTo({ top: 0 });
+      navigateWithSlide(prev, 'right');
     }
   }
 
@@ -298,8 +332,15 @@ export function Layout({
           onAnimationEnd={() => setSlideDir(null)}
           style={
             swipeOffset !== 0
-              ? { transform: `translateX(${swipeOffset}px)`, transition: 'none' }
-              : undefined
+              ? {
+                  transform: `translateX(${swipeOffset}px)`,
+                  opacity: Math.max(0.55, 1 - Math.abs(swipeOffset) / 300),
+                  transition: 'none',
+                }
+              : {
+                  transition:
+                    'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease',
+                }
           }
           className={
             slideDir === 'left'
@@ -313,119 +354,259 @@ export function Layout({
         </div>
       </main>
 
-      {/* Mobile Bottom Dock (4 Primary Tabs + More Drawer) */}
-      <nav className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-white/[0.08] bg-[#050506]/95 px-1 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] backdrop-blur-md md:hidden">
+      {/* Mobile Bottom Dock (4 Primary Tabs + More Swipe Menu) */}
+      <nav
+        onTouchStart={(e) => {
+          if (e.touches.length === 1) {
+            dockTouchRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+          }
+        }}
+        onTouchEnd={(e) => {
+          const start = dockTouchRef.current;
+          dockTouchRef.current = null;
+          if (!start || !e.changedTouches[0]) return;
+          const dy = e.changedTouches[0].clientY - start.y;
+          const dx = e.changedTouches[0].clientX - start.x;
+          if (dy < -28 && Math.abs(dy) > Math.abs(dx)) {
+            openMoreMenu('up');
+          } else if (dx < -45 && Math.abs(dx) > Math.abs(dy) * 1.3 && page === 'expenses') {
+            openMoreMenu('right');
+          }
+        }}
+        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-white/[0.08] bg-[#050506]/95 px-1.5 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] backdrop-blur-md md:hidden"
+      >
         {primaryMobileItems.map((item) => {
           const Icon = item.icon;
-          const active = page === item.key;
+          const active = page === item.key && !mobileMenuOpen;
           return (
             <button
               key={item.key}
               onClick={() => {
                 setMobileMenuOpen(false);
-                onNavigate(item.key);
+                navigateWithSlide(item.key);
               }}
-              className={`relative flex flex-col items-center justify-center gap-0.5 rounded-lg py-1 text-[10px] font-medium ${
+              className={`relative flex flex-col items-center justify-center gap-0.5 rounded-xl py-1 text-[10px] font-medium transition-all duration-200 active:scale-95 ${
                 active ? 'text-zinc-100' : 'text-zinc-500'
               }`}
             >
-              <Icon className="h-4 w-4" />
+              <span
+                className={`flex h-6 w-10 items-center justify-center rounded-full transition-all duration-200 ${
+                  active ? 'bg-white/[0.1] text-sky-300 scale-105' : 'bg-transparent'
+                }`}
+              >
+                <Icon className="h-4 w-4" />
+              </span>
               <span>{item.label}</span>
-              {active && <span className="mt-0.5 h-1 w-1 rounded-full bg-sky-400" />}
             </button>
           );
         })}
         <button
-          onClick={() => setMobileMenuOpen((v) => !v)}
-          className={`relative flex flex-col items-center justify-center gap-0.5 rounded-lg py-1 text-[10px] font-medium ${
+          onClick={() => (mobileMenuOpen ? setMobileMenuOpen(false) : openMoreMenu('up'))}
+          className={`relative flex flex-col items-center justify-center gap-0.5 rounded-xl py-1 text-[10px] font-medium transition-all duration-200 active:scale-95 ${
             mobileMenuOpen || isSecondaryActive ? 'text-zinc-100' : 'text-zinc-500'
           }`}
         >
-          {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+          <span
+            className={`flex h-6 w-10 items-center justify-center rounded-full transition-all duration-200 ${
+              mobileMenuOpen || isSecondaryActive
+                ? 'bg-white/[0.1] text-sky-300 scale-105'
+                : 'bg-transparent'
+            }`}
+          >
+            {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+          </span>
           <span>More</span>
-          {isSecondaryActive && !mobileMenuOpen && (
-            <span className="mt-0.5 h-1 w-1 rounded-full bg-sky-400" />
-          )}
           {pendingApprovalsCount > 0 && (
             <span className="absolute right-3 top-0.5 h-2 w-2 rounded-full bg-amber-400" />
           )}
         </button>
       </nav>
 
-      {/* Mobile "More" Drawer */}
+      {/* Mobile "More" Swipe Menu */}
       {mobileMenuOpen && (
         <div
-          className="fixed inset-0 z-30 bg-black/75 backdrop-blur-sm md:hidden"
+          className="animate-fade-in fixed inset-0 z-30 bg-black/75 backdrop-blur-sm md:hidden"
           onClick={() => setMobileMenuOpen(false)}
         >
           <div
-            className="fixed inset-x-0 bottom-[calc(3.75rem+env(safe-area-inset-bottom))] mx-2 overscroll-y-contain rounded-2xl border border-white/[0.1] bg-[#0b0b0e] p-4 pt-2.5 shadow-2xl"
+            style={
+              drawerDrag.x !== 0 || drawerDrag.y !== 0
+                ? {
+                    transform: `translate3d(${drawerDrag.x}px, ${drawerDrag.y}px, 0)`,
+                    opacity: Math.max(0.45, 1 - (drawerDrag.x + drawerDrag.y) / 360),
+                    transition: 'none',
+                  }
+                : {
+                    transition:
+                      'transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease',
+                  }
+            }
+            className={`${
+              moreEnterFrom === 'right' ? 'animate-sheet-right' : 'animate-sheet-up'
+            } fixed inset-x-0 bottom-[calc(4.1rem+env(safe-area-inset-bottom))] mx-2 max-h-[78dvh] overflow-y-auto overscroll-y-contain rounded-2xl border border-white/[0.12] bg-[#0b0b0e]/95 p-4 pt-2.5 shadow-2xl backdrop-blur-xl`}
             onClick={(e) => e.stopPropagation()}
             onTouchStart={(e) => {
               if (e.touches.length === 1) {
-                drawerTouchRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+                drawerTouchRef.current = {
+                  x: e.touches[0].clientX,
+                  y: e.touches[0].clientY,
+                  time: Date.now(),
+                  axis: null,
+                };
+              }
+            }}
+            onTouchMove={(e) => {
+              const st = drawerTouchRef.current;
+              if (!st || !e.touches[0]) return;
+              const dx = e.touches[0].clientX - st.x;
+              const dy = e.touches[0].clientY - st.y;
+              if (!st.axis) {
+                if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+                st.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+              }
+              if (st.axis === 'y' && dy > 0 && e.currentTarget.scrollTop <= 0) {
+                setDrawerDrag({ x: 0, y: Math.min(260, dy) });
+              } else if (st.axis === 'x' && dx > 0) {
+                setDrawerDrag({ x: Math.min(260, dx), y: 0 });
               }
             }}
             onTouchEnd={(e) => {
-              const start = drawerTouchRef.current;
+              const st = drawerTouchRef.current;
               drawerTouchRef.current = null;
-              if (!start || !e.changedTouches[0]) return;
-              const dy = e.changedTouches[0].clientY - start.y;
-              const dx = e.changedTouches[0].clientX - start.x;
-              if (dy > 55 && dy > Math.abs(dx) * 1.3) {
+              setDrawerDrag({ x: 0, y: 0 });
+              if (!st || !e.changedTouches[0]) return;
+              const dy = e.changedTouches[0].clientY - st.y;
+              const dx = e.changedTouches[0].clientX - st.x;
+              const dt = Date.now() - st.time;
+              if (
+                (st.axis === 'y' && dy > 52 && e.currentTarget.scrollTop <= 0) ||
+                (st.axis === 'x' && dx > 60 && dt < 650)
+              ) {
                 setMobileMenuOpen(false);
               }
             }}
+            onTouchCancel={() => {
+              drawerTouchRef.current = null;
+              setDrawerDrag({ x: 0, y: 0 });
+            }}
           >
-            <div className="mx-auto mb-2.5 h-1 w-9 rounded-full bg-white/20" />
-            <div className="mb-3 flex items-center justify-between border-b border-white/[0.08] pb-2.5">
-              <div>
-                <p className="text-xs font-semibold text-zinc-100">{settings.userName}</p>
-                <p className="font-mono text-[10px] text-zinc-500">
+            <div className="mx-auto mb-2 h-1 w-10 rounded-full bg-white/25" />
+
+            {/* Profile & Quick Actions Bar */}
+            <div className="mb-3.5 flex items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-[#111115] p-3">
+              <div className="min-w-0">
+                <p className="truncate text-xs font-semibold text-zinc-100">{settings.userName}</p>
+                <p className="truncate font-mono text-[10px] text-zinc-400">
                   {currentUser?.username ? `@${currentUser.username} · ` : ''}Sem {settings.activeSemester}/
                   {settings.totalSemesters}
                 </p>
               </div>
-              <button
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  onOpenTimetableUpload();
-                }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-medium text-zinc-200"
-              >
-                <Upload className="h-3.5 w-3.5" />
-                Upload Timetable
-              </button>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2">
-              {secondaryMobileItems.map((item) => {
-                const Icon = item.icon;
-                const active = page === item.key;
-                return (
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onOpenTimetableUpload();
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.06] px-2.5 py-1.5 text-[11px] font-medium text-zinc-100 transition active:scale-95"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  Timetable
+                </button>
+                {!authDisabled && (
                   <button
-                    key={item.key}
                     onClick={() => {
                       setMobileMenuOpen(false);
-                      onNavigate(item.key);
+                      onLogout();
                     }}
-                    className={`relative flex flex-col items-center justify-center gap-1.5 rounded-xl border px-2 py-3 text-[11px] font-medium transition ${
-                      active
-                        ? 'border-zinc-200/40 bg-white/[0.1] text-zinc-100'
-                        : 'border-white/[0.07] bg-[#111115] text-zinc-400'
-                    }`}
+                    title="Lock Session"
+                    className="rounded-lg border border-white/[0.1] bg-white/[0.04] p-1.5 text-zinc-300 transition active:scale-95"
                   >
-                    <Icon className="h-4 w-4" />
-                    <span className="truncate">{item.label}</span>
-                    {item.key === 'admin' && pendingApprovalsCount > 0 && (
-                      <span className="absolute right-2 top-2 rounded-full bg-amber-400 px-1.5 py-0.2 font-mono text-[9px] font-bold text-zinc-950">
-                        {pendingApprovalsCount}
-                      </span>
-                    )}
+                    <LogOut className="h-3.5 w-3.5" />
                   </button>
-                );
-              })}
+                )}
+              </div>
             </div>
+
+            {/* Academics Section */}
+            <div className="mb-3">
+              <p className="mb-1.5 px-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                Academics
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                {academicMoreItems.map((item) => {
+                  const Icon = item.icon;
+                  const active = page === item.key;
+                  return (
+                    <button
+                      key={item.key}
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        navigateWithSlide(item.key, 'left');
+                      }}
+                      className={`relative flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left text-xs font-medium transition-all duration-150 active:scale-[0.97] ${
+                        active
+                          ? 'border-sky-400/40 bg-sky-500/15 text-sky-100'
+                          : 'border-white/[0.07] bg-[#111115] text-zinc-300 hover:border-white/15'
+                      }`}
+                    >
+                      <span
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+                          active ? 'bg-sky-400/20 text-sky-300' : 'bg-white/[0.05] text-zinc-400'
+                        }`}
+                      >
+                        <Icon className="h-3.5 w-3.5" />
+                      </span>
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Life & System Section */}
+            <div>
+              <p className="mb-1.5 px-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                Cockpit &amp; System
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                {systemMoreItems.map((item) => {
+                  const Icon = item.icon;
+                  const active = page === item.key;
+                  return (
+                    <button
+                      key={item.key}
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        navigateWithSlide(item.key, 'left');
+                      }}
+                      className={`relative flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left text-xs font-medium transition-all duration-150 active:scale-[0.97] ${
+                        active
+                          ? 'border-sky-400/40 bg-sky-500/15 text-sky-100'
+                          : 'border-white/[0.07] bg-[#111115] text-zinc-300 hover:border-white/15'
+                      }`}
+                    >
+                      <span
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+                          active ? 'bg-sky-400/20 text-sky-300' : 'bg-white/[0.05] text-zinc-400'
+                        }`}
+                      >
+                        <Icon className="h-3.5 w-3.5" />
+                      </span>
+                      <span className="truncate">{item.label}</span>
+                      {item.key === 'admin' && pendingApprovalsCount > 0 && (
+                        <span className="ml-auto rounded-full bg-amber-400 px-1.5 py-0.2 font-mono text-[9px] font-bold text-zinc-950">
+                          {pendingApprovalsCount}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <p className="mt-3 text-center font-mono text-[10px] text-zinc-600">
+              Swipe down or right to close
+            </p>
           </div>
         </div>
       )}
