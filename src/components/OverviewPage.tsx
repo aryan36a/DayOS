@@ -19,6 +19,7 @@ import {
   User,
 } from 'lucide-react';
 import { api, currentMonthISO, formatINR, formatTime12, todayISO } from '../lib/api';
+import { computeAggregateAttendance } from '../lib/attendance';
 import { ProgressRing } from './ProgressRing';
 import { MissedReasonModal } from './MissedReasonModal';
 import type {
@@ -224,10 +225,10 @@ export function OverviewPage({
     onDataChanged();
   }
 
-  const totalAtt = subjects.reduce((a, s) => a + s.stats.attended, 0);
-  const totalCond = subjects.reduce((a, s) => a + s.stats.conducted, 0);
-  const overallPct = totalCond > 0 ? Math.round((totalAtt / totalCond) * 1000) / 10 : 100;
-  const lowSubjects = subjects.filter((s) => s.stats.conducted > 0 && s.stats.percentage < s.target_pct);
+  const aggregate = computeAggregateAttendance(subjects, settings.defaultAttendanceTarget || 75);
+  const lowSubjects = subjects
+    .filter((s) => s.stats.conducted > 0 && s.stats.percentage < aggregate.targetPct)
+    .sort((a, b) => a.stats.percentage - b.stats.percentage);
 
   const openTodos = todos.filter((t) => !t.completed).slice(0, 5);
   const openAssignments = assignments
@@ -292,19 +293,23 @@ export function OverviewPage({
               Sem {semesterId} Attendance
             </div>
             <div className="mt-1.5 font-mono text-xl font-semibold tabular-nums text-zinc-100">
-              {totalCond > 0 ? `${overallPct}%` : '—'}
+              {aggregate.conducted > 0 ? `${aggregate.percentage}%` : '—'}
             </div>
             <div className="mt-1 text-[11px] text-zinc-500">
-              {lowSubjects.length > 0 ? (
-                <span className="text-rose-400">{lowSubjects.length} below target</span>
+              {aggregate.conducted === 0 ? (
+                `${subjects.length} subjects · ${aggregate.targetPct}% target`
+              ) : aggregate.mustAttend > 0 ? (
+                <span className="text-rose-400">
+                  Attend next {aggregate.mustAttend} for {aggregate.targetPct}%
+                </span>
               ) : (
-                `${subjects.length} subjects`
+                <span className="text-emerald-400">Safe · skip {aggregate.canSkip}</span>
               )}
             </div>
           </div>
           <ProgressRing
-            percentage={overallPct}
-            color={overallPct >= 75 ? '#34d399' : '#fb7185'}
+            percentage={aggregate.percentage}
+            color={aggregate.percentage >= aggregate.targetPct ? '#34d399' : '#fb7185'}
             size={48}
           />
         </button>
@@ -473,26 +478,26 @@ export function OverviewPage({
             )}
           </section>
 
-          {/* Low Attendance Alerts */}
-          {lowSubjects.length > 0 && (
+          {/* Aggregate Attendance Recovery Alert */}
+          {aggregate.conducted > 0 && aggregate.mustAttend > 0 && (
             <section className="rounded-xl border border-rose-500/30 bg-rose-500/[0.06] p-4">
-              <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-rose-300">
-                <AlertTriangle className="h-3.5 w-3.5" />
-                Attendance Recovery Needed
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-rose-300">
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  Aggregate Attendance Below {aggregate.targetPct}%
+                </div>
+                <span className="font-mono text-[11px] font-semibold text-rose-300">
+                  Attend next {aggregate.mustAttend} straight
+                </span>
               </div>
-              <div className="space-y-1">
-                {lowSubjects.map((s) => (
-                  <div key={s.id} className="flex items-center justify-between text-xs">
-                    <span className="text-zinc-200">
-                      {s.code ? `${s.code} · ` : ''}
-                      {s.name} ({s.stats.percentage}%)
-                    </span>
-                    <span className="font-mono text-[11px] text-rose-300">
-                      Attend next {s.stats.mustAttend}
-                    </span>
-                  </div>
-                ))}
-              </div>
+              <p className="text-xs text-zinc-400">
+                Overall: {aggregate.attended}/{aggregate.conducted} classes ({aggregate.percentage}%).
+                {lowSubjects.length > 0 &&
+                  ` Lowest: ${lowSubjects
+                    .slice(0, 3)
+                    .map((s) => `${s.code || s.name} (${s.stats.percentage}%)`)
+                    .join(', ')}.`}
+              </p>
             </section>
           )}
 

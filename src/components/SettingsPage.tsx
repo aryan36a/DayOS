@@ -157,7 +157,7 @@ export function SettingsPage({
           </div>
           <div>
             <label className="mb-1 block text-[11px] font-medium text-zinc-400">
-              Default Attendance Target %
+              Aggregate Attendance Target %
             </label>
             <input
               type="number"

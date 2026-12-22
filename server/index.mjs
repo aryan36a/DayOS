@@ -729,6 +729,7 @@ async function buildSemestersPayload(userId) {
   const subCountMap = Object.fromEntries(subCounts.map((r) => [r.semester_id, r.c]));
   const attMap = Object.fromEntries(attCounts.map((r) => [r.semester_id, r]));
 
+  const defaultTarget = Number(settingsMap.default_attendance_target ?? '75');
   const enriched = sems.map((s) => {
     const a = attMap[s.id] || { attended: 0, missed: 0, cancelled: 0 };
     return {
@@ -737,7 +738,7 @@ async function buildSemestersPayload(userId) {
       id: s.sem_number,
       isCurrent: s.sem_number === activeSemester,
       subjectCount: subCountMap[s.id] || 0,
-      attendance: computeAttendanceStats(a.attended || 0, a.missed || 0, a.cancelled || 0, 75),
+      attendance: computeAttendanceStats(a.attended || 0, a.missed || 0, a.cancelled || 0, defaultTarget),
     };
   });
 

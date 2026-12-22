@@ -20,6 +20,7 @@ import {
   User,
 } from 'lucide-react';
 import { api, DAY_NAMES, DAY_SHORT, formatTime12, todayISO } from '../lib/api';
+import { computeAggregateAttendance } from '../lib/attendance';
 import { ProgressRing } from './ProgressRing';
 import { Modal } from './Modal';
 import { MissedReasonModal } from './MissedReasonModal';
@@ -366,18 +367,9 @@ export function CollegePage({
     URL.revokeObjectURL(url);
   }
 
-  const totals = subjects.reduce(
-    (acc, s) => {
-      acc.attended += s.stats.attended;
-      acc.missed += s.stats.missed;
-      acc.cancelled += s.stats.cancelled;
-      return acc;
-    },
-    { attended: 0, missed: 0, cancelled: 0 }
-  );
-  const conductedTotal = totals.attended + totals.missed;
-  const overallPct =
-    conductedTotal > 0 ? Math.round((totals.attended / conductedTotal) * 1000) / 10 : 100;
+  const aggregate = computeAggregateAttendance(subjects, settings.defaultAttendanceTarget || 75);
+  const conductedTotal = aggregate.conducted;
+  const overallPct = aggregate.percentage;
 
   const daysOrder = settings.showSunday ? [1, 2, 3, 4, 5, 6, 0] : [1, 2, 3, 4, 5, 6];
   const todayDow = new Date().getDay();
@@ -439,20 +431,36 @@ export function CollegePage({
             percentage={overallPct}
             size={58}
             strokeWidth={4}
-            color={overallPct >= 75 ? '#34d399' : overallPct >= 65 ? '#fbbf24' : '#fb7185'}
+            color={
+              aggregate.status === 'safe' || aggregate.status === 'neutral'
+                ? '#34d399'
+                : aggregate.status === 'warning'
+                ? '#fbbf24'
+                : '#fb7185'
+            }
           />
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-base font-semibold tracking-tight text-zinc-100">
                 {semesterName} Attendance
               </h1>
               <span className="rounded-md border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 font-mono text-[11px] text-zinc-400">
-                {subjects.length} subjects
+                {subjects.length} subjects · {aggregate.targetPct}% aggregate
               </span>
+              {conductedTotal > 0 &&
+                (aggregate.mustAttend > 0 ? (
+                  <span className="rounded-md border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[11px] font-medium text-rose-300">
+                    Attend next {aggregate.mustAttend} straight
+                  </span>
+                ) : (
+                  <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+                    Safe · skip {aggregate.canSkip}
+                  </span>
+                ))}
             </div>
             <p className="mt-0.5 text-xs text-zinc-500">
               {conductedTotal > 0
-                ? `${totals.attended} attended · ${conductedTotal} conducted · ${totals.cancelled} cancelled`
+                ? `${aggregate.attended} attended · ${conductedTotal} conducted · ${aggregate.cancelled} cancelled`
                 : 'Upload your timetable or add subjects to begin marking lectures.'}
             </p>
           </div>
@@ -1309,14 +1317,7 @@ export function CollegePage({
               </div>
             ) : (
               subjects.map((sub) => {
-                const ringColor =
-                  sub.stats.status === 'safe'
-                    ? '#34d399'
-                    : sub.stats.status === 'warning'
-                    ? '#fbbf24'
-                    : sub.stats.status === 'danger'
-                    ? '#fb7185'
-                    : '#71717a';
+                const ringColor = sub.stats.conducted === 0 ? '#71717a' : sub.color || '#a1a1aa';
                 return (
                   <div
                     key={sub.id}
@@ -1338,7 +1339,7 @@ export function CollegePage({
                             {sub.name}
                           </h3>
                           <p className="text-[11px] text-zinc-500">
-                            {sub.instructor || 'No instructor'} · Target {sub.target_pct}%
+                            {sub.instructor || 'No instructor'}
                           </p>
                         </div>
                         <ProgressRing
@@ -1373,13 +1374,10 @@ export function CollegePage({
                     <div className="mt-3 flex items-center justify-between gap-2 border-t border-white/[0.06] pt-3">
                       {sub.stats.conducted === 0 ? (
                         <span className="text-[11px] text-zinc-500">Not marked yet</span>
-                      ) : sub.stats.mustAttend > 0 ? (
-                        <span className="rounded-md border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[11px] font-medium text-rose-300">
-                          Attend next {sub.stats.mustAttend} straight
-                        </span>
                       ) : (
-                        <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
-                          Safe · skip {sub.stats.canSkip}
+                        <span className="font-mono text-[11px] text-zinc-400">
+                          {sub.stats.attended}/{sub.stats.conducted} attended
+                          {sub.stats.cancelled > 0 ? ` · ${sub.stats.cancelled} cancelled` : ''}
                         </span>
                       )}
 
@@ -1723,28 +1721,15 @@ export function CollegePage({
         title={`Add Subject — ${semesterName}`}
       >
         <form onSubmit={handleCreateSubject} className="space-y-3.5">
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="mb-1 block text-[11px] font-medium text-zinc-400">Code</label>
-              <input
-                type="text"
-                placeholder="CS601"
-                value={subForm.code}
-                onChange={(e) => setSubForm({ ...subForm, code: e.target.value })}
-                className="w-full rounded-lg border border-white/[0.09] bg-[#111115] px-3 py-2 text-sm text-zinc-100"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-[11px] font-medium text-zinc-400">Target %</label>
-              <input
-                type="number"
-                min={1}
-                max={99}
-                value={subForm.targetPct}
-                onChange={(e) => setSubForm({ ...subForm, targetPct: Number(e.target.value) })}
-                className="w-full rounded-lg border border-white/[0.09] bg-[#111115] px-3 py-2 text-sm text-zinc-100"
-              />
-            </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-zinc-400">Code</label>
+            <input
+              type="text"
+              placeholder="CS601"
+              value={subForm.code}
+              onChange={(e) => setSubForm({ ...subForm, code: e.target.value })}
+              className="w-full rounded-lg border border-white/[0.09] bg-[#111115] px-3 py-2 text-sm text-zinc-100"
+            />
           </div>
           <div>
             <label className="mb-1 block text-[11px] font-medium text-zinc-400">Subject Name *</label>
