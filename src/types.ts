@@ -199,12 +199,26 @@ export interface Exam {
   subject_color: string;
 }
 
+export interface TimetableDayOverride {
+  id: number;
+  date: string;
+  source_day_of_week: number;
+  note: string;
+  created_at?: string;
+}
+
+export interface DayOverrideInfo {
+  sourceDayOfWeek: number;
+  note: string;
+}
+
 export interface WeekAttendanceResponse {
   startDate: string;
   endDate: string;
   days: {
     date: string;
     dayOfWeek: number;
+    override?: DayOverrideInfo | null;
     items: DailyScheduleItem[];
   }[];
 }
@@ -376,7 +390,7 @@ export interface BootstrapResponse {
 }
 
 export interface OverviewResponse {
-  daily: { items: DailyScheduleItem[] };
+  daily: { items: DailyScheduleItem[]; override?: DayOverrideInfo | null };
   subjects: Subject[];
   todos: TodoItem[];
   habits: Habit[];
@@ -389,7 +403,8 @@ export interface OverviewResponse {
 export interface CollegeResponse {
   subjects: Subject[];
   slots: TimetableSlot[];
-  daily: { items: DailyScheduleItem[] };
+  daily: { items: DailyScheduleItem[]; override?: DayOverrideInfo | null };
   week: WeekAttendanceResponse;
   logs: AttendanceLog[];
+  dayOverrides?: TimetableDayOverride[];
 }

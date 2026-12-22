@@ -18,7 +18,7 @@ import {
   Paperclip,
   User,
 } from 'lucide-react';
-import { api, currentMonthISO, formatINR, formatTime12, todayISO } from '../lib/api';
+import { api, currentMonthISO, DAY_NAMES, formatINR, formatTime12, todayISO } from '../lib/api';
 import { computeAggregateAttendance } from '../lib/attendance';
 import { ProgressRing } from './ProgressRing';
 import { MissedReasonModal } from './MissedReasonModal';
@@ -26,6 +26,7 @@ import type {
   AppSettings,
   Assignment,
   DailyScheduleItem,
+  DayOverrideInfo,
   Goal,
   Habit,
   OverviewResponse,
@@ -61,6 +62,7 @@ export function OverviewPage({
   const month = currentMonthISO();
 
   const [daily, setDaily] = useState<DailyScheduleItem[]>([]);
+  const [dailyOverride, setDailyOverride] = useState<DayOverrideInfo | null>(null);
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [todos, setTodos] = useState<TodoItem[]>([]);
   const [habits, setHabits] = useState<Habit[]>([]);
@@ -89,6 +91,7 @@ export function OverviewPage({
     );
     if (seq !== loadSeqRef.current) return;
     setDaily(res.daily.items);
+    setDailyOverride(res.daily.override || null);
     setSubjects(res.subjects);
     setTodos(res.todos);
     setHabits(res.habits);
@@ -369,9 +372,16 @@ export function OverviewPage({
           {/* Today's Lectures */}
           <section className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4">
             <div className="mb-3 flex items-center justify-between">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                Today's Schedule
-              </h2>
+              <div className="flex items-center gap-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                  Today's Schedule
+                </h2>
+                {dailyOverride && (
+                  <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+                    Following {DAY_NAMES[dailyOverride.sourceDayOfWeek]}
+                  </span>
+                )}
+              </div>
               <button
                 onClick={() => onNavigate('college')}
                 className="inline-flex items-center gap-1 text-xs font-medium text-zinc-300 hover:text-white"

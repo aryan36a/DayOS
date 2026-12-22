@@ -1042,6 +1042,58 @@ app.delete('/api/timetable/slots/:id', async (req, res) => {
   res.json({ ok: true });
 });
 
+// ---------------- TIMETABLE DAY OVERRIDES (e.g. Saturday following Mon-Fri) ----------------
+app.get('/api/timetable/day-overrides', async (req, res) => {
+  const userId = req.user.id;
+  const sem = await resolveUserSemester(userId, req.query.semesterId);
+  if (!sem) return res.json([]);
+  const rows = await queryAll(
+    'SELECT id, date, source_day_of_week, note, created_at FROM timetable_day_overrides WHERE user_id = ? AND semester_id = ? ORDER BY date DESC',
+    [userId, sem.id]
+  );
+  res.json(rows);
+});
+
+app.post('/api/timetable/day-overrides', async (req, res) => {
+  const userId = req.user.id;
+  const { semesterId, date, sourceDayOfWeek, note = '' } = req.body || {};
+  const sem = await resolveUserSemester(userId, semesterId);
+  if (!sem) return res.status(404).json({ error: 'Semester not found' });
+  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(String(date))) {
+    return res.status(400).json({ error: 'Valid YYYY-MM-DD date is required' });
+  }
+  const sourceDow = Number(sourceDayOfWeek);
+  if (!Number.isInteger(sourceDow) || sourceDow < 0 || sourceDow > 6) {
+    return res.status(400).json({ error: 'sourceDayOfWeek must be between 0 and 6' });
+  }
+
+  await runSql(
+    `INSERT INTO timetable_day_overrides (user_id, semester_id, date, source_day_of_week, note)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(user_id, semester_id, date) DO UPDATE SET
+       source_day_of_week = excluded.source_day_of_week,
+       note = excluded.note`,
+    [userId, sem.id, String(date), sourceDow, String(note || '').trim()]
+  );
+
+  const saved = await queryGet(
+    'SELECT id, date, source_day_of_week, note, created_at FROM timetable_day_overrides WHERE user_id = ? AND semester_id = ? AND date = ?',
+    [userId, sem.id, String(date)]
+  );
+  res.status(201).json(saved);
+});
+
+app.delete('/api/timetable/day-overrides/:date', async (req, res) => {
+  const userId = req.user.id;
+  const sem = await resolveUserSemester(userId, req.query.semesterId);
+  if (!sem) return res.status(404).json({ error: 'Semester not found' });
+  await runSql(
+    'DELETE FROM timetable_day_overrides WHERE user_id = ? AND semester_id = ? AND date = ?',
+    [userId, sem.id, String(req.params.date)]
+  );
+  res.json({ ok: true });
+});
+
 const PALETTE = [
   '#6366f1',
   '#06b6d4',
@@ -1284,6 +1336,11 @@ app.get('/api/attendance', async (req, res) => {
   if (date) {
     const [y, m, d] = date.split('-').map(Number);
     const dayOfWeek = new Date(y, m - 1, d).getDay();
+    const override = await queryGet(
+      'SELECT source_day_of_week, note FROM timetable_day_overrides WHERE user_id = ? AND semester_id = ? AND date = ?',
+      [userId, sem.id, date]
+    );
+    const effectiveDayOfWeek = override ? override.source_day_of_week : dayOfWeek;
 
     const [slots, logs, dayExams] = await Promise.all([
       queryAll(
@@ -1292,7 +1349,7 @@ app.get('/api/attendance', async (req, res) => {
          JOIN subjects s ON s.id = t.subject_id
          WHERE t.user_id = ? AND t.semester_id = ? AND t.day_of_week = ?
          ORDER BY t.start_time ASC`,
-        [userId, sem.id, dayOfWeek]
+        [userId, sem.id, effectiveDayOfWeek]
       ),
       queryAll(
         `SELECT a.*, s.name as subject_name, s.code as subject_code, s.color as subject_color, s.instructor as subject_instructor
@@ -1312,7 +1369,12 @@ app.get('/api/attendance', async (req, res) => {
       ),
     ]);
 
-    return res.json({ date, dayOfWeek, items: buildDayItems(slots, logs, dayExams) });
+    return res.json({
+      date,
+      dayOfWeek,
+      override: override ? { sourceDayOfWeek: override.source_day_of_week, note: override.note } : null,
+      items: buildDayItems(slots, logs, dayExams),
+    });
   }
 
   let query = `
@@ -1346,7 +1408,7 @@ app.get('/api/attendance/week', async (req, res) => {
     return res.json({ startDate, endDate, days: dates.map((d) => ({ ...d, items: [] })) });
   }
 
-  const [allSlots, weekLogs, weekExams] = await Promise.all([
+  const [allSlots, weekLogs, weekExams, weekOverrides] = await Promise.all([
     queryAll(
       `SELECT t.*, s.name as subject_name, s.code as subject_code, s.color as subject_color, s.instructor as subject_instructor
        FROM timetable_slots t
@@ -1371,17 +1433,28 @@ app.get('/api/attendance/week', async (req, res) => {
        ORDER BY e.start_time ASC`,
       [userId, sem.id, startDate, endDate]
     ),
+    queryAll(
+      'SELECT date, source_day_of_week, note FROM timetable_day_overrides WHERE user_id = ? AND semester_id = ? AND date >= ? AND date <= ?',
+      [userId, sem.id, startDate, endDate]
+    ),
   ]);
 
-  const days = dates.map(({ date, dayOfWeek }) => ({
-    date,
-    dayOfWeek,
-    items: buildDayItems(
-      allSlots.filter((s) => s.day_of_week === dayOfWeek),
-      weekLogs.filter((l) => l.date === date),
-      weekExams.filter((e) => e.date === date)
-    ),
-  }));
+  const overrideByDate = Object.fromEntries(weekOverrides.map((o) => [o.date, o]));
+
+  const days = dates.map(({ date, dayOfWeek }) => {
+    const ov = overrideByDate[date];
+    const effectiveDow = ov ? ov.source_day_of_week : dayOfWeek;
+    return {
+      date,
+      dayOfWeek,
+      override: ov ? { sourceDayOfWeek: ov.source_day_of_week, note: ov.note } : null,
+      items: buildDayItems(
+        allSlots.filter((s) => s.day_of_week === effectiveDow),
+        weekLogs.filter((l) => l.date === date),
+        weekExams.filter((e) => e.date === date)
+      ),
+    };
+  });
 
   res.json({ startDate, endDate, days });
 });
@@ -1498,6 +1571,11 @@ app.post('/api/attendance/mark-day', async (req, res) => {
 
   const [y, m, d] = String(date).split('-').map(Number);
   const dayOfWeek = new Date(y, m - 1, d).getDay();
+  const override = await queryGet(
+    'SELECT source_day_of_week FROM timetable_day_overrides WHERE user_id = ? AND semester_id = ? AND date = ?',
+    [userId, sem.id, String(date)]
+  );
+  const effectiveDayOfWeek = override ? override.source_day_of_week : dayOfWeek;
   const label =
     note?.trim() ||
     (mode === 'holiday'
@@ -1508,7 +1586,7 @@ app.post('/api/attendance/mark-day', async (req, res) => {
 
   const slots = await queryAll(
     'SELECT * FROM timetable_slots WHERE user_id = ? AND semester_id = ? AND day_of_week = ?',
-    [userId, sem.id, dayOfWeek]
+    [userId, sem.id, effectiveDayOfWeek]
   );
 
   const matchingSlots = slots.filter((s) => {
@@ -3923,9 +4001,21 @@ app.get('/api/overview', async (req, res) => {
   ]);
 
   // Daily schedule
-  const daySlots = semSlots.filter((s) => s.day_of_week === dayOfWeek);
+  const dayOverride = semId
+    ? await queryGet(
+        'SELECT source_day_of_week, note FROM timetable_day_overrides WHERE user_id = ? AND semester_id = ? AND date = ?',
+        [userId, semId, date]
+      )
+    : null;
+  const effectiveDayOfWeek = dayOverride ? dayOverride.source_day_of_week : dayOfWeek;
+  const daySlots = semSlots.filter((s) => s.day_of_week === effectiveDayOfWeek);
   const dayLogs = semLogs.filter((l) => l.date === date);
-  const daily = { date, dayOfWeek, items: buildDayItems(daySlots, dayLogs, dayExams) };
+  const daily = {
+    date,
+    dayOfWeek,
+    override: dayOverride ? { sourceDayOfWeek: dayOverride.source_day_of_week, note: dayOverride.note } : null,
+    items: buildDayItems(daySlots, dayLogs, dayExams),
+  };
 
   // Subjects + attendance stats
   const attCountsBySub = {};
@@ -4062,7 +4152,7 @@ app.get('/api/college', async (req, res) => {
     });
   }
 
-  const [subjects, slots, semLogs, exams] = await Promise.all([
+  const [subjects, slots, semLogs, exams, dayOverrides] = await Promise.all([
     queryAll('SELECT * FROM subjects WHERE user_id = ? AND semester_id = ? ORDER BY name ASC', [
       userId,
       sem.id,
@@ -4091,7 +4181,13 @@ app.get('/api/college', async (req, res) => {
        ORDER BY e.start_time ASC`,
       [userId, sem.id, date, weekStart, weekEnd]
     ),
+    queryAll(
+      'SELECT id, date, source_day_of_week, note, created_at FROM timetable_day_overrides WHERE user_id = ? AND semester_id = ? ORDER BY date DESC',
+      [userId, sem.id]
+    ),
   ]);
+
+  const overrideByDate = Object.fromEntries(dayOverrides.map((o) => [o.date, o]));
 
   const attCountsBySub = {};
   const slotCountsBySub = {};
@@ -4119,11 +4215,14 @@ app.get('/api/college', async (req, res) => {
     .filter((l) => l.date === date)
     .sort((a, b) => String(a.start_time).localeCompare(String(b.start_time)));
 
+  const dailyOv = overrideByDate[date];
+  const dailyEffectiveDow = dailyOv ? dailyOv.source_day_of_week : dayOfWeek;
   const daily = {
     date,
     dayOfWeek,
+    override: dailyOv ? { sourceDayOfWeek: dailyOv.source_day_of_week, note: dailyOv.note } : null,
     items: buildDayItems(
-      slots.filter((s) => s.day_of_week === dayOfWeek),
+      slots.filter((s) => s.day_of_week === dailyEffectiveDow),
       sortedDayLogs,
       exams.filter((e) => e.date === date)
     ),
@@ -4132,17 +4231,22 @@ app.get('/api/college', async (req, res) => {
   const week = {
     startDate: weekStart,
     endDate: weekEnd,
-    days: weekDates.map((wd) => ({
-      date: wd.date,
-      dayOfWeek: wd.dayOfWeek,
-      items: buildDayItems(
-        slots.filter((s) => s.day_of_week === wd.dayOfWeek),
-        semLogs
-          .filter((l) => l.date === wd.date)
-          .sort((a, b) => String(a.start_time).localeCompare(String(b.start_time))),
-        exams.filter((e) => e.date === wd.date)
-      ),
-    })),
+    days: weekDates.map((wd) => {
+      const ov = overrideByDate[wd.date];
+      const effectiveDow = ov ? ov.source_day_of_week : wd.dayOfWeek;
+      return {
+        date: wd.date,
+        dayOfWeek: wd.dayOfWeek,
+        override: ov ? { sourceDayOfWeek: ov.source_day_of_week, note: ov.note } : null,
+        items: buildDayItems(
+          slots.filter((s) => s.day_of_week === effectiveDow),
+          semLogs
+            .filter((l) => l.date === wd.date)
+            .sort((a, b) => String(a.start_time).localeCompare(String(b.start_time))),
+          exams.filter((e) => e.date === wd.date)
+        ),
+      };
+    }),
   };
 
   res.json({
@@ -4151,6 +4255,7 @@ app.get('/api/college', async (req, res) => {
     daily,
     week,
     logs: semLogs.slice(0, 500),
+    dayOverrides,
   });
 });
 

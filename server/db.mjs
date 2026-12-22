@@ -320,6 +320,20 @@ export async function initSchema() {
       instructor TEXT DEFAULT ''
     );
 
+    CREATE TABLE IF NOT EXISTS timetable_day_overrides (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL DEFAULT 1,
+      semester_id INTEGER NOT NULL REFERENCES semesters(id) ON DELETE CASCADE,
+      date TEXT NOT NULL,
+      source_day_of_week INTEGER NOT NULL CHECK(source_day_of_week BETWEEN 0 AND 6),
+      note TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(user_id, semester_id, date)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_day_overrides_lookup
+      ON timetable_day_overrides(user_id, semester_id, date);
+
     CREATE TABLE IF NOT EXISTS attendance_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       semester_id INTEGER NOT NULL REFERENCES semesters(id) ON DELETE CASCADE,

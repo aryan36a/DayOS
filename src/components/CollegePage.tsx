@@ -18,6 +18,7 @@ import {
   MessageSquareWarning,
   Download,
   User,
+  Repeat,
 } from 'lucide-react';
 import { api, DAY_NAMES, DAY_SHORT, formatTime12, todayISO } from '../lib/api';
 import { computeAggregateAttendance } from '../lib/attendance';
@@ -29,7 +30,9 @@ import type {
   AttendanceLog,
   CollegeResponse,
   DailyScheduleItem,
+  DayOverrideInfo,
   Subject,
+  TimetableDayOverride,
   TimetableSlot,
   WeekAttendanceResponse,
 } from '../types';
@@ -57,6 +60,15 @@ function getMondayISO(iso: string): string {
   const dow = dt.getDay(); // 0=Sun..6=Sat
   const diff = dow === 0 ? -6 : 1 - dow;
   return addDaysISO(iso, diff);
+}
+
+function getSaturdayISO(iso: string): string {
+  return addDaysISO(getMondayISO(iso), 5);
+}
+
+function getDayOfWeekISO(iso: string): number {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(y, m - 1, d).getDay();
 }
 
 function formatShortDate(iso: string): string {
@@ -97,6 +109,8 @@ export function CollegePage({
   const [weekStart, setWeekStart] = useState(() => getMondayISO(todayISO()));
 
   const [dailyItems, setDailyItems] = useState<DailyScheduleItem[]>([]);
+  const [dailyOverride, setDailyOverride] = useState<DayOverrideInfo | null>(null);
+  const [dayOverrides, setDayOverrides] = useState<TimetableDayOverride[]>([]);
   const [weekData, setWeekData] = useState<WeekAttendanceResponse | null>(null);
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [slots, setSlots] = useState<TimetableSlot[]>([]);
@@ -151,6 +165,14 @@ export function CollegePage({
     note: '',
   });
 
+  // Saturday Timetable Allocation Modal
+  const [showSatModal, setShowSatModal] = useState(false);
+  const [satForm, setSatForm] = useState({
+    date: getSaturdayISO(todayISO()),
+    sourceDayOfWeek: 1,
+    note: '',
+  });
+
   // Missed Reason Modal target
   const [missedTarget, setMissedTarget] = useState<{
     item: DailyScheduleItem;
@@ -185,6 +207,17 @@ export function CollegePage({
     setShowDayModal(true);
   }
 
+  function openSatModal(defaultDate?: string) {
+    const targetDate = defaultDate || getSaturdayISO(selectedDate);
+    const existing = dayOverrides.find((o) => o.date === targetDate);
+    setSatForm({
+      date: targetDate,
+      sourceDayOfWeek: existing ? existing.source_day_of_week : 1,
+      note: existing ? existing.note : '',
+    });
+    setShowSatModal(true);
+  }
+
   const loadAll = useCallback(async () => {
     const seq = ++loadSeqRef.current;
     const res = await api.get<CollegeResponse>(
@@ -194,6 +227,8 @@ export function CollegePage({
     setSubjects(res.subjects);
     setSlots(res.slots);
     setDailyItems(res.daily.items);
+    setDailyOverride(res.daily.override || null);
+    setDayOverrides(res.dayOverrides || []);
     setWeekData(res.week);
     setLogs(res.logs);
   }, [semesterId, selectedDate, weekStart]);
@@ -278,6 +313,26 @@ export function CollegePage({
       ...dayForm,
     });
     setShowDayModal(false);
+    await loadAll();
+    onDataChanged();
+  }
+
+  async function handleSaveSatOverride(e: React.FormEvent) {
+    e.preventDefault();
+    if (!satForm.date) return;
+    await api.post('/api/timetable/day-overrides', {
+      semesterId,
+      date: satForm.date,
+      sourceDayOfWeek: satForm.sourceDayOfWeek,
+      note: satForm.note,
+    });
+    setShowSatModal(false);
+    await loadAll();
+    onDataChanged();
+  }
+
+  async function handleDeleteSatOverride(date: string) {
+    await api.del(`/api/timetable/day-overrides/${date}?semesterId=${semesterId}`);
     await loadAll();
     onDataChanged();
   }
@@ -475,6 +530,14 @@ export function CollegePage({
             Upload Timetable
           </button>
           <button
+            onClick={() => openSatModal()}
+            disabled={slots.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-xs font-medium text-sky-300 transition hover:bg-sky-500/20 disabled:opacity-40"
+          >
+            <Repeat className="h-3.5 w-3.5" />
+            Saturday Timetable
+          </button>
+          <button
             onClick={() => openDayModal(selectedDate)}
             disabled={subjects.length === 0}
             className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#111115] px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-white/20 disabled:opacity-40"
@@ -574,6 +637,19 @@ export function CollegePage({
                 Today
               </button>
               <span className="ml-1 text-xs font-medium text-zinc-400">{selectedDayName}</span>
+              {dailyOverride && (
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-300">
+                  Following {DAY_NAMES[dailyOverride.sourceDayOfWeek]}&apos;s timetable
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteSatOverride(selectedDate)}
+                    title="Clear Saturday timetable override"
+                    className="rounded p-0.5 text-sky-300/80 hover:bg-sky-500/20 hover:text-sky-100"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              )}
             </div>
 
             <div className="flex items-center gap-2">
@@ -827,19 +903,38 @@ export function CollegePage({
                                 Today
                               </span>
                             )}
+                            {day.override && (
+                              <span
+                                title={`Following ${DAY_NAMES[day.override.sourceDayOfWeek]}'s timetable`}
+                                className="rounded bg-sky-500/20 px-1 py-0.5 font-mono text-[9px] font-semibold text-sky-300"
+                              >
+                                → {DAY_SHORT[day.override.sourceDayOfWeek]}
+                              </span>
+                            )}
                           </div>
                           <div className="font-mono text-[10px] text-zinc-500">
                             {formatShortDate(day.date)}
                           </div>
                         </div>
 
-                        <button
-                          onClick={() => openDayModal(day.date)}
-                          title="Mark Holiday or Half Day"
-                          className="rounded-md border border-white/[0.08] p-1 text-zinc-500 transition hover:border-white/20 hover:text-zinc-200"
-                        >
-                          <Umbrella className="h-3 w-3" />
-                        </button>
+                        <div className="flex items-center gap-1">
+                          {day.dayOfWeek === 6 && (
+                            <button
+                              onClick={() => openSatModal(day.date)}
+                              title="Allocate a weekday's timetable to this Saturday"
+                              className="rounded-md border border-sky-500/25 p-1 text-sky-400 transition hover:border-sky-400/50 hover:text-sky-200"
+                            >
+                              <Repeat className="h-3 w-3" />
+                            </button>
+                          )}
+                          <button
+                            onClick={() => openDayModal(day.date)}
+                            title="Mark Holiday or Half Day"
+                            className="rounded-md border border-white/[0.08] p-1 text-zinc-500 transition hover:border-white/20 hover:text-zinc-200"
+                          >
+                            <Umbrella className="h-3 w-3" />
+                          </button>
+                        </div>
                       </div>
 
                       {/* Day Lectures */}
@@ -2039,6 +2134,161 @@ export function CollegePage({
             </button>
           </div>
         </form>
+      </Modal>
+
+      {/* Modal: Allocate Timetable to Saturday */}
+      <Modal
+        open={showSatModal}
+        onClose={() => setShowSatModal(false)}
+        title="Allocate Timetable to Saturday"
+        subtitle="Assign an entire weekday's schedule to a Saturday for makeup or swapped college days."
+      >
+        <form onSubmit={handleSaveSatOverride} className="space-y-3.5">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                Saturday Date *
+              </label>
+              <input
+                type="date"
+                required
+                value={satForm.date}
+                onChange={(e) => setSatForm({ ...satForm, date: e.target.value })}
+                className="w-full rounded-lg border border-white/[0.09] bg-[#111115] px-3 py-2 font-mono text-xs text-zinc-100"
+              />
+              {satForm.date && (
+                <p
+                  className={`mt-1 text-[10px] ${
+                    getDayOfWeekISO(satForm.date) === 6 ? 'text-sky-400' : 'text-amber-400'
+                  }`}
+                >
+                  {DAY_NAMES[getDayOfWeekISO(satForm.date)]}
+                  {getDayOfWeekISO(satForm.date) !== 6 ? ' (not a Saturday)' : ''}
+                </p>
+              )}
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                Follow Which Day? *
+              </label>
+              <select
+                value={satForm.sourceDayOfWeek}
+                onChange={(e) =>
+                  setSatForm({ ...satForm, sourceDayOfWeek: Number(e.target.value) })
+                }
+                className="w-full rounded-lg border border-white/[0.09] bg-[#111115] py-2 pl-2.5 pr-7 text-xs text-zinc-100"
+              >
+                {[1, 2, 3, 4, 5, 0].map((dow) => {
+                  const count = slots.filter((s) => s.day_of_week === dow).length;
+                  return (
+                    <option key={dow} value={dow}>
+                      {DAY_NAMES[dow]} ({count} {count === 1 ? 'slot' : 'slots'})
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+          </div>
+
+          {/* Live preview of the selected day's slots */}
+          <div className="rounded-lg border border-white/[0.08] bg-[#111115] p-3">
+            <div className="mb-1.5 flex items-center justify-between">
+              <span className="text-[11px] font-medium text-zinc-400">
+                {DAY_NAMES[satForm.sourceDayOfWeek]}&apos;s Timetable Preview
+              </span>
+              <span className="font-mono text-[10px] text-zinc-500">
+                {slots.filter((s) => s.day_of_week === satForm.sourceDayOfWeek).length} classes
+              </span>
+            </div>
+            {slots.filter((s) => s.day_of_week === satForm.sourceDayOfWeek).length === 0 ? (
+              <p className="text-[11px] text-zinc-500">
+                No slots scheduled on {DAY_NAMES[satForm.sourceDayOfWeek]}.
+              </p>
+            ) : (
+              <div className="max-h-32 space-y-1 overflow-y-auto pr-1">
+                {slots
+                  .filter((s) => s.day_of_week === satForm.sourceDayOfWeek)
+                  .map((s) => (
+                    <div
+                      key={s.id}
+                      className="flex items-center justify-between gap-2 rounded bg-white/[0.03] px-2 py-1 text-[11px]"
+                    >
+                      <span className="truncate font-medium text-zinc-200">
+                        {s.subject_code ? `${s.subject_code} · ` : ''}
+                        {s.subject_name}
+                      </span>
+                      <span className="shrink-0 font-mono text-[10px] text-zinc-400">
+                        {formatTime12(s.start_time)}–{formatTime12(s.end_time)}
+                      </span>
+                    </div>
+                  ))}
+              </div>
+            )}
+          </div>
+
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+              Reason / Note (optional)
+            </label>
+            <input
+              type="text"
+              placeholder="e.g. Makeup for Wednesday holiday"
+              value={satForm.note}
+              onChange={(e) => setSatForm({ ...satForm, note: e.target.value })}
+              className="w-full rounded-lg border border-white/[0.09] bg-[#111115] px-3 py-2 text-xs text-zinc-100"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setShowSatModal(false)}
+              className="rounded-lg px-3 py-1.5 text-xs text-zinc-400 hover:bg-white/[0.05]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="rounded-lg bg-sky-400 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-sky-300"
+            >
+              Allocate to {satForm.date || 'Saturday'}
+            </button>
+          </div>
+        </form>
+
+        {dayOverrides.length > 0 && (
+          <div className="mt-4 border-t border-white/[0.08] pt-3">
+            <p className="mb-2 text-[11px] font-medium text-zinc-400">
+              Active Saturday Allocations ({dayOverrides.length})
+            </p>
+            <div className="max-h-36 space-y-1.5 overflow-y-auto pr-1">
+              {dayOverrides.map((ov) => (
+                <div
+                  key={ov.id}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.07] bg-[#111115] px-3 py-1.5 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-[11px] text-zinc-200">{ov.date}</span>
+                      <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+                        → {DAY_NAMES[ov.source_day_of_week]}
+                      </span>
+                    </div>
+                    {ov.note && <p className="truncate text-[10px] text-zinc-500">{ov.note}</p>}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteSatOverride(ov.date)}
+                    title="Remove allocation"
+                    className="rounded p-1 text-zinc-500 transition hover:bg-rose-500/15 hover:text-rose-300"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );
