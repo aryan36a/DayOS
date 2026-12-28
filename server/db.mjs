@@ -224,7 +224,7 @@ export async function seedUserDefaults(userId, displayName = 'Student', tx = nul
   }
 }
 
-const SCHEMA_VERSION = '9';
+const SCHEMA_VERSION = '10';
 
 export async function closeDb() {
   try {
@@ -680,7 +680,11 @@ async function migrateColab() {
       email TEXT NOT NULL,
       tokens_encrypted TEXT NOT NULL,
       scopes TEXT NOT NULL,
-      connected_at TEXT NOT NULL
+      connected_at TEXT NOT NULL,
+      last_online_at INTEGER NOT NULL DEFAULT 0,
+      auto_stop_offline_mins INTEGER NOT NULL DEFAULT 10,
+      last_auto_stop_at TEXT NOT NULL DEFAULT '',
+      last_auto_stop_reason TEXT NOT NULL DEFAULT ''
     );
     CREATE TABLE IF NOT EXISTS colab_oauth_states (
       state_hash TEXT PRIMARY KEY,
@@ -690,7 +694,26 @@ async function migrateColab() {
       requested_scopes TEXT NOT NULL,
       expires_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS colab_active_runtimes (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      runtime_id TEXT NOT NULL,
+      variant TEXT NOT NULL DEFAULT '',
+      accelerator TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, runtime_id)
+    );
   `);
+  const connectionColumns = [
+    ['last_online_at', 'INTEGER NOT NULL DEFAULT 0'],
+    ['auto_stop_offline_mins', 'INTEGER NOT NULL DEFAULT 10'],
+    ['last_auto_stop_at', "TEXT NOT NULL DEFAULT ''"],
+    ['last_auto_stop_reason', "TEXT NOT NULL DEFAULT ''"],
+  ];
+  for (const [col, def] of connectionColumns) {
+    if (!(await hasColumn('colab_connections', col))) {
+      await execSql(`ALTER TABLE colab_connections ADD COLUMN ${col} ${def};`);
+    }
+  }
 }
 
 async function migrateSlotInstructor() {

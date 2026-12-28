@@ -11,6 +11,25 @@ export interface ColabStatus {
   connectedAt: string;
   redirectUri: string;
   quotaProjectConfigured: boolean;
+  autoStopOfflineMins?: number;
+  lastOnlineAt?: number;
+  lastAutoStopAt?: string;
+  lastAutoStopReason?: string;
+}
+
+export interface ColabHeartbeatResponse {
+  ok: boolean;
+  connected: boolean;
+  lastOnlineAt: number;
+  autoStopOfflineMins: number;
+  lastAutoStopAt: string;
+  lastAutoStopReason: string;
+}
+
+export function notifyColabStatusChanged(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('dayos:colab-changed'));
+  }
 }
 
 export interface ColabRuntimeSpec {

@@ -75,8 +75,11 @@ app.use((_req, res, next) => {
 app.use(express.json({ limit: '50mb' }));
 app.use(cookieParser());
 
+let colabRouter = null;
+
 // Health check for deployment platforms & uptime pings
 app.get('/api/health', (_req, res) => {
+  void colabRouter?.sweepOfflineRuntimes?.().catch(() => {});
   res.json({
     ok: true,
     db: isTurso ? 'turso' : 'sqlite',
@@ -526,9 +529,16 @@ app.use('/api', (req, res, next) => {
   next();
 });
 
+colabRouter = createColabRouter();
 app.use('/api', usageTrackingMiddleware);
+app.use('/api', (req, _res, next) => {
+  if (req.user && !req.isImpersonating) {
+    colabRouter.touchPresence(req.user.id);
+  }
+  next();
+});
 app.use('/api/integrations/classroom', createClassroomRouter());
-app.use('/api/integrations/colab', createColabRouter());
+app.use('/api/integrations/colab', colabRouter);
 
 // ---------------- CLIENT USAGE TRACKING ----------------
 app.post(
@@ -746,6 +756,7 @@ app.delete('/api/admin/users/:id', requireAdmin, async (req, res) => {
     'classroom_course_settings',
     'classroom_oauth_states',
     'classroom_connections',
+    'colab_active_runtimes',
     'colab_oauth_states',
     'colab_connections',
     'timetable_day_overrides',
@@ -4699,6 +4710,7 @@ const server = app.listen(PORT, () => {
 });
 
 function shutdown() {
+  colabRouter?.stopSweeper?.();
   server.close(async () => {
     try {
       await flushUsageTracker();

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './lib/api';
+import { COLAB_API, type ColabHeartbeatResponse, type ColabStatus } from './lib/colab';
 import {
   flushUsageTracker,
   resetUsageSessionKey,
@@ -164,6 +165,64 @@ export function App() {
   useEffect(() => {
     trackUsagePage(page);
   }, [page]);
+
+  // Keep Google Colab online presence alive while authenticated so the server
+  // only auto-stops active VMs after 10+ minutes offline.
+  useEffect(() => {
+    if (!auth?.authenticated || isImpersonating) return;
+    let cancelled = false;
+    let colabLinked = false;
+    let heartbeatInFlight = false;
+
+    const sendHeartbeat = async () => {
+      if (cancelled || !colabLinked || heartbeatInFlight) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      heartbeatInFlight = true;
+      try {
+        const res = await api.post<ColabHeartbeatResponse>(`${COLAB_API}/heartbeat`);
+        if (!cancelled) {
+          window.dispatchEvent(new CustomEvent('dayos:colab-status-sync', { detail: res }));
+        }
+      } catch {
+        // Ignore transient offline/network errors; missed heartbeats trigger offline auto-stop
+      } finally {
+        heartbeatInFlight = false;
+      }
+    };
+
+    const refreshColabLink = async () => {
+      try {
+        const st = await api.get<ColabStatus>(`${COLAB_API}/status`);
+        if (cancelled) return;
+        colabLinked = Boolean(st.configured && st.connected);
+        if (colabLinked) {
+          await sendHeartbeat();
+        }
+      } catch {
+        // Ignore transient check errors
+      }
+    };
+
+    void refreshColabLink();
+    const timer = window.setInterval(() => {
+      void sendHeartbeat();
+    }, 60_000);
+    const onOnline = () => {
+      void sendHeartbeat();
+    };
+    const onColabChanged = () => {
+      void refreshColabLink();
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('dayos:colab-changed', onColabChanged);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('dayos:colab-changed', onColabChanged);
+    };
+  }, [auth?.authenticated, isImpersonating]);
 
   useEffect(() => {
     if (!isAdminActor || !isImpersonating) return;

@@ -21,6 +21,7 @@ import {
   Square,
   Terminal,
   Trash2,
+  X,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import {
@@ -28,8 +29,10 @@ import {
   executeColabCell,
   makeCellId,
   normalizeLines,
+  notifyColabStatusChanged,
   serializeIpynb,
   stripAnsi,
+  type ColabHeartbeatResponse,
   type ColabRuntime,
   type ColabRuntimeSpec,
   type ColabStatus,
@@ -310,6 +313,7 @@ export function NotebookWorkspace({
   const [editingMarkdown, setEditingMarkdown] = useState<Record<string, boolean>>({});
   const [savingDayos, setSavingDayos] = useState(false);
   const [savingDrive, setSavingDrive] = useState(false);
+  const [savingAutoStop, setSavingAutoStop] = useState(false);
   const [driveFileId, setDriveFileId] = useState(initialDriveFile?.id || '');
   const [driveUrl, setDriveUrl] = useState(initialDriveFile?.colabUrl || '');
   const [notice, setNotice] = useState('');
@@ -321,6 +325,8 @@ export function NotebookWorkspace({
   docIdRef.current = docId;
   const abortRef = useRef<AbortController | null>(null);
   const stopAllRef = useRef(false);
+  const statusRef = useRef(status);
+  statusRef.current = status;
 
   const activeRuntime = runtimes.find((r) => r.id === selectedRuntimeId) || null;
   const resolvedDriveId = driveFileId || initialDriveFile?.id || '';
@@ -341,6 +347,7 @@ export function NotebookWorkspace({
     try {
       const st = await api.get<ColabStatus>(`${COLAB_API}/status`);
       setStatus(st);
+      notifyColabStatusChanged();
       if (st.configured && st.connected) {
         const [rtRes, spRes] = await Promise.all([
           api.get<{ runtimes: ColabRuntime[] }>(`${COLAB_API}/runtimes`).catch(() => ({
@@ -378,6 +385,38 @@ export function NotebookWorkspace({
     loadColabState();
   }, [loadColabState]);
 
+  useEffect(() => {
+    const onSync = (ev: Event) => {
+      const detail = (ev as CustomEvent<ColabHeartbeatResponse>).detail;
+      if (!detail) return;
+      const prevAutoStop = statusRef.current?.lastAutoStopAt || '';
+      setStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              lastOnlineAt: detail.lastOnlineAt,
+              autoStopOfflineMins: detail.autoStopOfflineMins,
+              lastAutoStopAt: detail.lastAutoStopAt,
+              lastAutoStopReason: detail.lastAutoStopReason,
+            }
+          : prev
+      );
+      if (detail.lastAutoStopAt && detail.lastAutoStopAt !== prevAutoStop) {
+        void api
+          .get<{ runtimes: ColabRuntime[] }>(`${COLAB_API}/runtimes`)
+          .then((rtRes) => {
+            setRuntimes(rtRes.runtimes);
+            setSelectedRuntimeId((prev) =>
+              rtRes.runtimes.some((r) => r.id === prev) ? prev : rtRes.runtimes[0]?.id || ''
+            );
+          })
+          .catch(() => {});
+      }
+    };
+    window.addEventListener('dayos:colab-status-sync', onSync);
+    return () => window.removeEventListener('dayos:colab-status-sync', onSync);
+  }, []);
+
   async function startOAuth() {
     setConnectingOAuth(true);
     setError('');
@@ -396,7 +435,10 @@ export function NotebookWorkspace({
     setError('');
     try {
       await api.post(`${COLAB_API}/disconnect`);
-      setStatus((prev) => (prev ? { ...prev, connected: false, email: '' } : prev));
+      setStatus((prev) =>
+        prev ? { ...prev, connected: false, email: '', lastAutoStopAt: '', lastAutoStopReason: '' } : prev
+      );
+      notifyColabStatusChanged();
       setRuntimes([]);
       setSpecs([]);
       setSelectedRuntimeId('');
@@ -419,6 +461,7 @@ export function NotebookWorkspace({
       });
       setRuntimes((prev) => [runtime, ...prev.filter((r) => r.id !== runtime.id)]);
       setSelectedRuntimeId(runtime.id);
+      setStatus((prev) => (prev ? { ...prev, lastAutoStopAt: '', lastAutoStopReason: '' } : prev));
       setNotice(
         `Colab runtime ready (${runtime.accelerator === 'NONE' ? 'CPU' : runtime.accelerator}).`
       );
@@ -426,6 +469,47 @@ export function NotebookWorkspace({
       setError(e instanceof Error ? e.message : 'Failed to start Colab runtime.');
     } finally {
       setStartingRuntime(false);
+    }
+  }
+
+  async function toggleAutoStop() {
+    if (!status?.connected || savingAutoStop) return;
+    const isOn = (status.autoStopOfflineMins ?? 10) > 0;
+    const nextMins = isOn ? 0 : 10;
+    setSavingAutoStop(true);
+    setError('');
+    try {
+      const updated = await api.patch<{
+        autoStopOfflineMins: number;
+        lastOnlineAt: number;
+      }>(`${COLAB_API}/settings`, { autoStopOfflineMins: nextMins });
+      setStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              autoStopOfflineMins: updated.autoStopOfflineMins,
+              lastOnlineAt: updated.lastOnlineAt,
+            }
+          : prev
+      );
+      setNotice(
+        updated.autoStopOfflineMins > 0
+          ? `Auto-stop enabled: active VMs stop after ${updated.autoStopOfflineMins} min offline.`
+          : 'Offline VM auto-stop turned off.'
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to update auto-stop setting.');
+    } finally {
+      setSavingAutoStop(false);
+    }
+  }
+
+  async function dismissAutoStopNotice() {
+    setStatus((prev) => (prev ? { ...prev, lastAutoStopAt: '', lastAutoStopReason: '' } : prev));
+    try {
+      await api.patch(`${COLAB_API}/settings`, { clearAutoStopNotice: true });
+    } catch {
+      // Ignore dismiss sync error
     }
   }
 
@@ -838,7 +922,28 @@ export function NotebookWorkspace({
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={toggleAutoStop}
+                  disabled={savingAutoStop}
+                  title="Automatically stop running Colab VMs if you stay offline from DayOS for 10 minutes or more"
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] transition-colors disabled:opacity-50 ${
+                    (status.autoStopOfflineMins ?? 10) > 0
+                      ? 'border-sky-500/30 bg-sky-500/10 text-sky-200 hover:bg-sky-500/20'
+                      : 'border-white/[0.08] bg-[#111115] text-zinc-400 hover:border-white/20'
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      (status.autoStopOfflineMins ?? 10) > 0 ? 'bg-sky-400' : 'bg-zinc-500'
+                    }`}
+                  />
+                  Auto-stop 10m offline:{' '}
+                  <span className="font-semibold">
+                    {(status.autoStopOfflineMins ?? 10) > 0 ? 'ON' : 'OFF'}
+                  </span>
+                </button>
                 <button
                   type="button"
                   onClick={loadColabState}
@@ -946,6 +1051,25 @@ export function NotebookWorkspace({
           </div>
         )}
       </div>
+
+      {status?.connected && status.lastAutoStopAt && (
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+          <span className="flex items-center gap-2">
+            <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+            <span>
+              {status.lastAutoStopReason || 'Your Colab VM was stopped automatically while offline.'}
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={dismissAutoStopNotice}
+            title="Dismiss notice"
+            className="rounded p-0.5 text-amber-300/80 hover:bg-amber-500/20 hover:text-amber-100"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {notice && (
         <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">

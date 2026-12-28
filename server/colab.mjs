@@ -325,6 +325,8 @@ export function createColabRouter({
   fetchImpl = globalThis.fetch,
   wsFactory = null,
   pollIntervalMs = 1800,
+  sweepIntervalMs = 30_000,
+  now = () => Date.now(),
 } = {}) {
   const router = Router();
   const oauthBusy = new Set();
@@ -332,6 +334,10 @@ export function createColabRouter({
   // Keyed by `${userId}:${runtimeId}`
   const runtimeCache = new Map();
   const activeExecutions = new Map();
+  const lastPresenceWrite = new Map();
+  const missingConnectionUsers = new Set();
+  let activeSweepPromise = null;
+  let sweepTimer = null;
 
   router.use((_req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -539,6 +545,90 @@ export function createColabRouter({
       entry.ws = null;
       entry.wsReady = false;
     }
+  }
+
+  function terminateLocalRuntimeState(userId, runtimeId, reason) {
+    const cacheKey = `${userId}:${runtimeId}`;
+    const active = activeExecutions.get(cacheKey);
+    if (active) {
+      activeExecutions.delete(cacheKey);
+      try {
+        active.onError?.(new ColabError(reason, 409));
+      } catch {}
+    }
+    closeCachedSocket(cacheKey);
+    runtimeCache.delete(cacheKey);
+  }
+
+  async function touchPresence(userId, { force = false } = {}) {
+    const uid = Number(userId);
+    if (!Number.isInteger(uid) || uid <= 0) return;
+    const ts = Math.trunc(Number(now()));
+    if (!force && missingConnectionUsers.has(uid)) return;
+    const prev = lastPresenceWrite.get(uid);
+    if (!force && prev !== undefined && ts >= prev && ts - prev < 15_000) return;
+    lastPresenceWrite.set(uid, ts);
+    const result = await runSql(
+      'UPDATE colab_connections SET last_online_at = ? WHERE user_id = ? AND last_online_at < ?',
+      [ts, uid, ts]
+    );
+    if (result.changes > 0) {
+      missingConnectionUsers.delete(uid);
+      return;
+    }
+    const existing = await queryGet('SELECT 1 AS ok FROM colab_connections WHERE user_id = ?', [
+      uid,
+    ]);
+    if (!existing) {
+      missingConnectionUsers.add(uid);
+    }
+  }
+
+  async function upsertTrackedRuntime(userId, rt) {
+    const id = String(rt?.name || '').replace(/^runtimes\//, '');
+    if (!id) return '';
+    await runSql(
+      `INSERT INTO colab_active_runtimes (user_id, runtime_id, variant, accelerator, created_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(user_id, runtime_id) DO UPDATE SET
+         variant = excluded.variant,
+         accelerator = excluded.accelerator`,
+      [
+        userId,
+        id,
+        String(rt?.runtimeSpec?.variant || 'VARIANT_CPU'),
+        String(rt?.runtimeSpec?.accelerator || 'NONE'),
+        new Date(Number(now())).toISOString(),
+      ]
+    );
+    return id;
+  }
+
+  async function syncTrackedRuntimes(userId, rawRuntimes) {
+    const activeIds = new Set();
+    for (const rt of rawRuntimes) {
+      const id = await upsertTrackedRuntime(userId, rt);
+      if (id) activeIds.add(id);
+    }
+    const existing = await queryAll(
+      'SELECT runtime_id FROM colab_active_runtimes WHERE user_id = ?',
+      [userId]
+    );
+    for (const row of existing) {
+      if (!activeIds.has(row.runtime_id)) {
+        await runSql('DELETE FROM colab_active_runtimes WHERE user_id = ? AND runtime_id = ?', [
+          userId,
+          row.runtime_id,
+        ]);
+      }
+    }
+  }
+
+  async function untrackRuntime(userId, runtimeId) {
+    await runSql('DELETE FROM colab_active_runtimes WHERE user_id = ? AND runtime_id = ?', [
+      userId,
+      runtimeId,
+    ]);
   }
 
   function closeUserConnections(userId) {
@@ -856,7 +946,9 @@ export function createColabRouter({
   router.get('/status', async (req, res) => {
     const config = colabConfig();
     const row = await queryGet(
-      'SELECT email, scopes, connected_at FROM colab_connections WHERE user_id = ?',
+      `SELECT email, scopes, connected_at, last_online_at, auto_stop_offline_mins,
+              last_auto_stop_at, last_auto_stop_reason
+       FROM colab_connections WHERE user_id = ?`,
       [req.user.id]
     );
     res.json({
@@ -867,6 +959,77 @@ export function createColabRouter({
       connectedAt: row?.connected_at || '',
       redirectUri: config?.redirectUri || '',
       quotaProjectConfigured: Boolean(config?.quotaProject),
+      autoStopOfflineMins: row ? Number(row.auto_stop_offline_mins ?? 10) : 10,
+      lastOnlineAt: Number(row?.last_online_at || 0),
+      lastAutoStopAt: row?.last_auto_stop_at || '',
+      lastAutoStopReason: row?.last_auto_stop_reason || '',
+    });
+  });
+
+  router.post('/heartbeat', async (req, res) => {
+    await touchPresence(req.user.id, { force: true });
+    const row = await queryGet(
+      `SELECT last_online_at, auto_stop_offline_mins, last_auto_stop_at, last_auto_stop_reason
+       FROM colab_connections WHERE user_id = ?`,
+      [req.user.id]
+    );
+    res.json({
+      ok: true,
+      connected: Boolean(row),
+      lastOnlineAt: Number(row?.last_online_at || 0),
+      autoStopOfflineMins: row ? Number(row.auto_stop_offline_mins ?? 10) : 10,
+      lastAutoStopAt: row?.last_auto_stop_at || '',
+      lastAutoStopReason: row?.last_auto_stop_reason || '',
+    });
+  });
+
+  router.patch('/settings', async (req, res) => {
+    await getConnectionRow(req.user.id);
+    const hasMins = Object.prototype.hasOwnProperty.call(req.body || {}, 'autoStopOfflineMins');
+    const clearNotice = Boolean(req.body?.clearAutoStopNotice);
+    const updates = [];
+    const params = [];
+
+    let nextMins = null;
+    if (hasMins) {
+      const parsed = Number(req.body.autoStopOfflineMins);
+      if (!Number.isInteger(parsed) || (parsed !== 0 && (parsed < 1 || parsed > 120))) {
+        throw new ColabError(
+          'Auto-stop timeout must be 0 (disabled) or between 1 and 120 minutes.',
+          400
+        );
+      }
+      nextMins = parsed;
+      updates.push('auto_stop_offline_mins = ?');
+      params.push(parsed);
+      if (parsed > 0) {
+        const ts = Math.trunc(Number(now()));
+        updates.push('last_online_at = CASE WHEN last_online_at < ? THEN ? ELSE last_online_at END');
+        params.push(ts, ts);
+        lastPresenceWrite.set(req.user.id, ts);
+      }
+    }
+
+    if (clearNotice) {
+      updates.push("last_auto_stop_at = ''", "last_auto_stop_reason = ''");
+    }
+
+    if (updates.length > 0) {
+      params.push(req.user.id);
+      await runSql(`UPDATE colab_connections SET ${updates.join(', ')} WHERE user_id = ?`, params);
+    }
+
+    const row = await queryGet(
+      `SELECT last_online_at, auto_stop_offline_mins, last_auto_stop_at, last_auto_stop_reason
+       FROM colab_connections WHERE user_id = ?`,
+      [req.user.id]
+    );
+    res.json({
+      ok: true,
+      autoStopOfflineMins: nextMins ?? Number(row?.auto_stop_offline_mins ?? 10),
+      lastOnlineAt: Number(row?.last_online_at || 0),
+      lastAutoStopAt: row?.last_auto_stop_at || '',
+      lastAutoStopReason: row?.last_auto_stop_reason || '',
     });
   });
 
@@ -976,25 +1139,34 @@ export function createColabRouter({
         if (!tokens.refresh_token) {
           throw new ColabError('Offline access was not granted.');
         }
+        const ts = Math.trunc(Number(now()));
         await runSql(
           `INSERT INTO colab_connections
-           (user_id, account_id, email, tokens_encrypted, scopes, connected_at)
-           VALUES (?, ?, ?, ?, ?, ?)
+           (user_id, account_id, email, tokens_encrypted, scopes, connected_at, last_online_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(user_id) DO UPDATE SET
              account_id = excluded.account_id,
              email = excluded.email,
              tokens_encrypted = excluded.tokens_encrypted,
              scopes = excluded.scopes,
-             connected_at = excluded.connected_at`,
+             connected_at = excluded.connected_at,
+             last_online_at = CASE
+               WHEN excluded.last_online_at > colab_connections.last_online_at
+               THEN excluded.last_online_at
+               ELSE colab_connections.last_online_at
+             END`,
           [
             req.user.id,
             profile.sub,
             profile.email,
             encryptColabTokens(tokens, req.user.id, config.key),
             tokens.scope,
-            new Date().toISOString(),
+            new Date(ts).toISOString(),
+            ts,
           ]
         );
+        missingConnectionUsers.delete(req.user.id);
+        lastPresenceWrite.set(req.user.id, ts);
       });
       if (!res.headersSent) return finish('connected');
     } catch (error) {
@@ -1017,8 +1189,11 @@ export function createColabRouter({
         revoked = response.ok;
       } catch {}
       closeUserConnections(req.user.id);
+      await runSql('DELETE FROM colab_active_runtimes WHERE user_id = ?', [req.user.id]);
       await runSql('DELETE FROM colab_connections WHERE user_id = ?', [req.user.id]);
       await runSql('DELETE FROM colab_oauth_states WHERE user_id = ?', [req.user.id]);
+      missingConnectionUsers.add(req.user.id);
+      lastPresenceWrite.delete(req.user.id);
       res.json({ ok: true, revoked });
     })
   );
@@ -1048,6 +1223,8 @@ export function createColabRouter({
       const cached = cacheRuntimeInfo(req.user.id, rt);
       return sanitizeRuntimeSummary(rt, cached);
     });
+    await syncTrackedRuntimes(req.user.id, raw);
+    await touchPresence(req.user.id, { force: true });
     res.json({ runtimes });
   });
 
@@ -1098,17 +1275,35 @@ export function createColabRouter({
       runtime = await colabApi(req.user.id, `v1beta/runtimes/${encodeURIComponent(id)}`);
     }
     const cached = cacheRuntimeInfo(req.user.id, runtime);
+    await upsertTrackedRuntime(req.user.id, runtime);
+    const ts = Math.trunc(Number(now()));
+    await runSql(
+      `UPDATE colab_connections
+       SET last_online_at = CASE WHEN last_online_at < ? THEN ? ELSE last_online_at END,
+           last_auto_stop_at = '',
+           last_auto_stop_reason = ''
+       WHERE user_id = ?`,
+      [ts, ts, req.user.id]
+    );
+    lastPresenceWrite.set(req.user.id, ts);
     res.status(201).json({ runtime: sanitizeRuntimeSummary(runtime, cached) });
   });
 
   router.delete('/runtimes/:runtimeId', async (req, res) => {
     const id = checkedRuntimeId(req.params.runtimeId);
-    const cacheKey = `${req.user.id}:${id}`;
-    closeCachedSocket(cacheKey);
-    runtimeCache.delete(cacheKey);
-    await colabApi(req.user.id, `v1beta/runtimes/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    });
+    terminateLocalRuntimeState(req.user.id, id, 'Runtime stopped.');
+    try {
+      await colabApi(req.user.id, `v1beta/runtimes/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+    } catch (err) {
+      if (err instanceof ColabError && err.status === 404) {
+        await untrackRuntime(req.user.id, id);
+        return res.json({ ok: true, alreadyStopped: true });
+      }
+      throw err;
+    }
+    await untrackRuntime(req.user.id, id);
     res.json({ ok: true });
   });
 
@@ -1271,8 +1466,9 @@ export function createColabRouter({
     res.on('close', cleanup);
 
     keepaliveTimer = setInterval(() => {
-      if (!res.writableEnded) {
+      if (!res.writableEnded && !res.destroyed) {
         res.write(': keepalive\n\n');
+        void touchPresence(req.user.id).catch(() => {});
       }
     }, 20_000);
 
@@ -1589,6 +1785,92 @@ export function createColabRouter({
       colabUrl: safeUrl(`https://colab.research.google.com/drive/${encodeURIComponent(saved.id)}`),
     });
   });
+
+  async function sweepOfflineRuntimes() {
+    if (activeSweepPromise) return activeSweepPromise;
+    activeSweepPromise = (async () => {
+      if (!colabConfig()) {
+        return { checked: 0, stopped: [], errors: [] };
+      }
+      const ts = Math.trunc(Number(now()));
+      const candidates = await queryAll(
+        `SELECT r.user_id, r.runtime_id, c.last_online_at, c.auto_stop_offline_mins
+         FROM colab_active_runtimes r
+         JOIN colab_connections c ON c.user_id = r.user_id
+         WHERE c.auto_stop_offline_mins > 0
+           AND c.last_online_at > 0`
+      );
+      const stopped = [];
+      const errors = [];
+      for (const row of candidates) {
+        const timeoutMs = Number(row.auto_stop_offline_mins) * 60_000;
+        if (ts - Number(row.last_online_at) < timeoutMs) continue;
+
+        // Re-check latest presence before issuing remote DELETE to avoid racing a fresh heartbeat.
+        const fresh = await queryGet(
+          'SELECT last_online_at, auto_stop_offline_mins FROM colab_connections WHERE user_id = ?',
+          [row.user_id]
+        );
+        const freshMins = Number(fresh?.auto_stop_offline_mins || 0);
+        const freshLastOnline = Number(fresh?.last_online_at || 0);
+        if (!fresh || freshMins <= 0 || freshLastOnline <= 0) continue;
+        if (Number(now()) - freshLastOnline < freshMins * 60_000) continue;
+
+        const id = checkedRuntimeId(row.runtime_id);
+        const reason = `Stopped automatically after ${freshMins} min offline.`;
+        terminateLocalRuntimeState(row.user_id, id, reason);
+        try {
+          await colabApi(row.user_id, `v1beta/runtimes/${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+          });
+          await untrackRuntime(row.user_id, id);
+          const stoppedAt = new Date(Number(now())).toISOString();
+          await runSql(
+            'UPDATE colab_connections SET last_auto_stop_at = ?, last_auto_stop_reason = ? WHERE user_id = ?',
+            [stoppedAt, reason, row.user_id]
+          );
+          stopped.push({ userId: row.user_id, runtimeId: id, stoppedAt });
+        } catch (err) {
+          if (
+            err instanceof ColabError &&
+            (err.status === 404 || err.status === 401 || err.status === 409)
+          ) {
+            await untrackRuntime(row.user_id, id);
+          } else {
+            const msg = err instanceof Error ? err.message : String(err);
+            console.warn(`Colab offline auto-stop failed for user ${row.user_id} runtime ${id}:`, msg);
+            errors.push({ userId: row.user_id, runtimeId: id, error: msg });
+          }
+        }
+      }
+      return { checked: candidates.length, stopped, errors };
+    })();
+    try {
+      return await activeSweepPromise;
+    } finally {
+      activeSweepPromise = null;
+    }
+  }
+
+  if (sweepIntervalMs > 0) {
+    sweepTimer = setInterval(() => {
+      void sweepOfflineRuntimes().catch((err) => {
+        console.warn('Colab offline sweep error:', err instanceof Error ? err.message : err);
+      });
+    }, sweepIntervalMs);
+    sweepTimer.unref?.();
+  }
+
+  router.touchPresence = (userId) => {
+    void touchPresence(userId).catch(() => {});
+  };
+  router.sweepOfflineRuntimes = sweepOfflineRuntimes;
+  router.stopSweeper = () => {
+    if (sweepTimer) {
+      clearInterval(sweepTimer);
+      sweepTimer = null;
+    }
+  };
 
   router.use((error, _req, res, _next) => {
     const status = error instanceof ColabError ? error.status : 500;

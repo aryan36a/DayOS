@@ -41,6 +41,10 @@ let kernelRestarted = false;
 let lastWsHeaders = null;
 let lastPushedContent = null;
 let wsMode = 'normal';
+let virtualNow = Date.now();
+let colabRouter = null;
+const deletedRuntimeIds = [];
+const expiredRuntimeIds = new Set();
 
 class MockWebSocket extends EventEmitter {
   static OPEN = 1;
@@ -266,7 +270,12 @@ async function googleMock(input, options = {}) {
         },
       });
     }
-    if (url.pathname === '/v1beta/runtimes/rt-cpu-1' && options.method === 'DELETE') {
+    if (url.pathname.startsWith('/v1beta/runtimes/') && options.method === 'DELETE') {
+      const targetId = decodeURIComponent(url.pathname.slice('/v1beta/runtimes/'.length));
+      if (expiredRuntimeIds.has(targetId)) {
+        return json({ error: { message: 'Not found' } }, 404);
+      }
+      deletedRuntimeIds.push(targetId);
       return json({});
     }
     if (url.pathname === '/v1beta/runtimes/rt-cpu-1') {
@@ -409,20 +418,21 @@ before(async () => {
     reqObj.user = { id: Number(uid) };
     next();
   });
-  app.use(
-    '/api/integrations/colab',
-    createColabRouter({
-      fetchImpl: googleMock,
-      wsFactory: (u, opts) => new MockWebSocket(u, opts),
-      pollIntervalMs: 10,
-    })
-  );
+  colabRouter = createColabRouter({
+    fetchImpl: googleMock,
+    wsFactory: (u, opts) => new MockWebSocket(u, opts),
+    pollIntervalMs: 10,
+    sweepIntervalMs: 0,
+    now: () => virtualNow,
+  });
+  app.use('/api/integrations/colab', colabRouter);
   server = app.listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
   base = `http://127.0.0.1:${server.address().port}/api/integrations/colab`;
 });
 
 after(async () => {
+  colabRouter?.stopSweeper?.();
   await new Promise((r) => server?.close(r));
   await db.closeDb();
   await fs.rm(scratch, { recursive: true, force: true });
@@ -473,17 +483,43 @@ test('decodes text JSON, default binary, and v1 binary Jupyter WebSocket frames'
   assert.deepEqual(decodeJupyterWsMessage(encodeJupyterV1Binary(sample), true), sample);
 });
 
-test('migrates existing schema v8 databases cleanly when initSchema runs', async () => {
+test('migrates existing schema v8 and v9 databases cleanly to v10 when initSchema runs', async () => {
+  await db.runSql('DROP TABLE IF EXISTS colab_active_runtimes');
   await db.runSql('DROP TABLE IF EXISTS colab_oauth_states');
   await db.runSql('DROP TABLE IF EXISTS colab_connections');
   await db.setSetting('schema_version', '8');
   await db.initSchema();
-  const ver = await db.getSetting('schema_version');
-  assert.equal(ver, '9');
+  assert.equal(await db.getSetting('schema_version'), '10');
   const tbl = await db.queryGet(
-    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'colab_connections'"
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'colab_active_runtimes'"
   );
-  assert.equal(tbl?.name, 'colab_connections');
+  assert.equal(tbl?.name, 'colab_active_runtimes');
+
+  // Also simulate an existing schema v9 colab_connections table lacking presence columns
+  await db.runSql('DROP TABLE IF EXISTS colab_active_runtimes');
+  await db.runSql('DROP TABLE IF EXISTS colab_connections');
+  await db.execSql(`
+    CREATE TABLE colab_connections (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      account_id TEXT NOT NULL,
+      email TEXT NOT NULL,
+      tokens_encrypted TEXT NOT NULL,
+      scopes TEXT NOT NULL,
+      connected_at TEXT NOT NULL
+    );
+  `);
+  await db.setSetting('schema_version', '9');
+  await db.initSchema();
+  assert.equal(await db.getSetting('schema_version'), '10');
+  const cols = await db.queryAll('PRAGMA table_info(colab_connections)');
+  for (const expectedCol of [
+    'last_online_at',
+    'auto_stop_offline_mins',
+    'last_auto_stop_at',
+    'last_auto_stop_reason',
+  ]) {
+    assert.ok(cols.some((c) => c.name === expectedCol), `Missing migrated column ${expectedCol}`);
+  }
 });
 
 test('derives Colab redirect URI and isolates token encryption AAD from Classroom', () => {
@@ -659,4 +695,86 @@ test('disconnect revokes tokens and deletes stored Colab connection', async () =
   const statusRes = await req('/status', 'GET', undefined, 1);
   const st = await statusRes.json();
   assert.equal(st.connected, false);
+});
+
+test('auto-stops active Colab VMs after 10+ minutes offline while preserving online or disabled sessions', async () => {
+  deletedRuntimeIds.length = 0;
+  virtualNow = Date.now();
+  await connectColab(1, true);
+
+  const invalidSetting = await req('/settings', 'PATCH', { autoStopOfflineMins: 200 }, 1);
+  assert.equal(invalidSetting.status, 400);
+
+  const createRes = await req(
+    '/runtimes',
+    'POST',
+    { variant: 'VARIANT_GPU', accelerator: 'T4', shape: 'SHAPE_STANDARD' },
+    1
+  );
+  assert.equal(createRes.status, 201);
+  const created = await createRes.json();
+  assert.equal(created.runtime.id, 'rt-gpu-2');
+
+  const hbRes = await req('/heartbeat', 'POST', {}, 1);
+  assert.equal(hbRes.status, 200);
+  const hbData = await hbRes.json();
+  assert.equal(hbData.autoStopOfflineMins, 10);
+  assert.equal(hbData.lastOnlineAt, Math.trunc(virtualNow));
+
+  // Still under 10 minutes (9m59s): VM must remain untouched
+  virtualNow += 9 * 60_000 + 59_000;
+  let sweep = await colabRouter.sweepOfflineRuntimes();
+  assert.equal(sweep.stopped.length, 0);
+  assert.deepEqual(deletedRuntimeIds, []);
+
+  // Over 10 minutes, but auto-stop disabled (0): must remain untouched
+  const disableRes = await req('/settings', 'PATCH', { autoStopOfflineMins: 0 }, 1);
+  assert.equal(disableRes.status, 200);
+  virtualNow += 120_000;
+  sweep = await colabRouter.sweepOfflineRuntimes();
+  assert.equal(sweep.stopped.length, 0);
+  assert.deepEqual(deletedRuntimeIds, []);
+
+  // Re-enabling refreshes last_online_at so an immediate sweep does not kill an online VM
+  const enableRes = await req('/settings', 'PATCH', { autoStopOfflineMins: 10 }, 1);
+  assert.equal(enableRes.status, 200);
+  sweep = await colabRouter.sweepOfflineRuntimes();
+  assert.equal(sweep.stopped.length, 0);
+
+  // Now stay offline for exactly 10 minutes -> VM is stopped automatically
+  virtualNow += 10 * 60_000;
+  sweep = await colabRouter.sweepOfflineRuntimes();
+  assert.equal(sweep.stopped.length, 1);
+  assert.equal(sweep.stopped[0].runtimeId, 'rt-gpu-2');
+  assert.deepEqual(deletedRuntimeIds, ['rt-gpu-2']);
+
+  const trackedAfter = await db.queryAll(
+    'SELECT runtime_id FROM colab_active_runtimes WHERE user_id = 1'
+  );
+  assert.equal(trackedAfter.length, 0);
+
+  const statusAfter = await (await req('/status', 'GET', undefined, 1)).json();
+  assert.ok(statusAfter.lastAutoStopAt);
+  assert.match(statusAfter.lastAutoStopReason, /10 min offline/i);
+
+  const clearRes = await req('/settings', 'PATCH', { clearAutoStopNotice: true }, 1);
+  assert.equal(clearRes.status, 200);
+  const clearedData = await clearRes.json();
+  assert.equal(clearedData.lastAutoStopAt, '');
+
+  // If Google already expired a runtime (404), sweeper cleans tracking without error
+  expiredRuntimeIds.add('rt-expired-404');
+  await db.runSql(
+    `INSERT INTO colab_active_runtimes (user_id, runtime_id, variant, accelerator, created_at)
+     VALUES (1, 'rt-expired-404', 'VARIANT_CPU', 'NONE', ?)`,
+    [new Date(virtualNow).toISOString()]
+  );
+  virtualNow += 11 * 60_000;
+  sweep = await colabRouter.sweepOfflineRuntimes();
+  assert.equal(sweep.stopped.length, 0);
+  assert.equal(sweep.errors.length, 0);
+  const remainingExpired = await db.queryGet(
+    "SELECT runtime_id FROM colab_active_runtimes WHERE user_id = 1 AND runtime_id = 'rt-expired-404'"
+  );
+  assert.equal(remainingExpired ?? null, null);
 });

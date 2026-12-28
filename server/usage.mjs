@@ -65,6 +65,7 @@ const FEATURE_LABELS = {
   colab_kernel_interrupted: { label: 'Interrupted Colab Kernel', category: 'Colab' },
   colab_kernel_restarted: { label: 'Restarted Colab Kernel', category: 'Colab' },
   colab_drive_saved: { label: 'Saved Colab Notebook to Drive', category: 'Colab' },
+  colab_settings_updated: { label: 'Updated Colab Auto-Stop Settings', category: 'Colab' },
   exams_loaded: { label: 'Viewed Exams & Marks', category: 'Academic' },
   exam_created: { label: 'Created Exam', category: 'Academic' },
   exams_imported: { label: 'Imported Exams', category: 'Academic' },
@@ -152,6 +153,7 @@ const ROUTE_FEATURE_RULES = [
   ['POST', '/api/integrations/colab/runtimes/:runtimeId/interrupt', 'colab_kernel_interrupted'],
   ['POST', '/api/integrations/colab/runtimes/:runtimeId/restart', 'colab_kernel_restarted'],
   ['POST', '/api/integrations/colab/drive/notebooks', 'colab_drive_saved'],
+  ['PATCH', '/api/integrations/colab/settings', 'colab_settings_updated'],
   ['GET', '/api/exams', 'exams_loaded'],
   ['POST', '/api/exams', 'exam_created'],
   ['POST', '/api/exams/import', 'exams_imported'],
@@ -740,6 +742,7 @@ export function usageTrackingMiddleware(req, res, next) {
     pathOnly === '/api/health' ||
     pathOnly === '/api/auth/status' ||
     pathOnly === '/api/usage/collect' ||
+    pathOnly === '/api/integrations/colab/heartbeat' ||
     pathOnly.startsWith('/api/admin/analytics')
   ) {
     return next();
