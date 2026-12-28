@@ -224,7 +224,7 @@ export async function seedUserDefaults(userId, displayName = 'Student', tx = nul
   }
 }
 
-const SCHEMA_VERSION = '6';
+const SCHEMA_VERSION = '7';
 
 export async function closeDb() {
   try {
@@ -553,6 +553,17 @@ async function migrateClassroom() {
       verifier TEXT NOT NULL,
       requested_scopes TEXT NOT NULL,
       expires_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS classroom_course_settings (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      course_id TEXT NOT NULL,
+      custom_name TEXT NOT NULL DEFAULT '',
+      faculty TEXT NOT NULL DEFAULT '',
+      subject_id INTEGER REFERENCES subjects(id) ON DELETE SET NULL,
+      host_name TEXT NOT NULL DEFAULT '',
+      raw_name TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, course_id)
     );
   `);
   for (const table of ['assignments', 'todos', 'subject_files']) {

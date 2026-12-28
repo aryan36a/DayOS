@@ -36,12 +36,15 @@ export function ClassroomImportModal({ item, course, semesterId, semesterName, d
       .then(([subs, files]) => {
         if (cancelled) return;
         setSubjects(subs); setFolders(files.folders);
-        const match = subs.find((s) => s.name.toLowerCase() === course.name.toLowerCase());
+        const match =
+          (course.subjectId ? subs.find((s) => s.id === course.subjectId) : undefined) ||
+          subs.find((s) => s.name.toLowerCase() === course.name.toLowerCase()) ||
+          (course.rawName ? subs.find((s) => s.name.toLowerCase() === course.rawName!.toLowerCase()) : undefined);
         if (match) setSubjectId(String(match.id));
       }).catch((e: Error) => { if (!cancelled) setError(e.message); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [semesterId, course.name]);
+  }, [semesterId, course.name, course.rawName, course.subjectId]);
 
   async function createSubject() {
     setBusy(true); setError('');

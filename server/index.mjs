@@ -3640,6 +3640,7 @@ app.get('/api/export', async (req, res) => {
     subject_folders,
     subject_files,
     rawChunks,
+    classroom_course_settings,
   ] = await Promise.all([
     readSettingsObject(userId),
     queryAll('SELECT * FROM semesters WHERE user_id = ? ORDER BY sem_number ASC', [userId]),
@@ -3671,6 +3672,7 @@ app.get('/api/export', async (req, res) => {
        ORDER BY c.file_id ASC, c.chunk_index ASC`,
       [userId]
     ),
+    queryAll('SELECT * FROM classroom_course_settings WHERE user_id = ? ORDER BY course_id ASC', [userId]),
   ]);
 
   const subject_file_chunks = rawChunks.map((c) => ({
@@ -3700,6 +3702,7 @@ app.get('/api/export', async (req, res) => {
     subject_folders,
     subject_files,
     subject_file_chunks,
+    classroom_course_settings,
   });
 });
 
@@ -3712,6 +3715,7 @@ app.post('/api/import', async (req, res) => {
 
   await withTransaction(async (tx) => {
     for (const tbl of [
+      'classroom_course_settings',
       'subject_files',
       'subject_folders',
       'assignments',
@@ -3943,6 +3947,26 @@ app.post('/api/import', async (req, res) => {
       await runSql(
         'INSERT INTO subject_file_chunks (file_id, chunk_index, data) VALUES (?, ?, ?)',
         [mappedFile, c.chunk_index, new Uint8Array(buf)],
+        tx
+      );
+    }
+
+    for (const cs of data.classroom_course_settings || []) {
+      if (!cs.course_id) continue;
+      const mappedSub = cs.subject_id ? subMap.get(cs.subject_id) ?? null : null;
+      await runSql(
+        `INSERT INTO classroom_course_settings (user_id, course_id, custom_name, faculty, subject_id, host_name, raw_name, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          userId,
+          String(cs.course_id),
+          cs.custom_name || '',
+          cs.faculty || '',
+          mappedSub,
+          cs.host_name || '',
+          cs.raw_name || '',
+          cs.updated_at || new Date().toISOString(),
+        ],
         tx
       );
     }

@@ -136,3 +136,138 @@ export async function persistImportedFile({ userId, subject, folder, key, title,
   } catch {}
   return { id: fileId, skipped: false };
 }
+
+const STOP_WORDS = new Set(['and', 'of', 'the', 'for', 'in', 'to', 'on', 'with', 'at', 'by']);
+const COURSE_NOISE_RE = /^(?:ay|te|se|be|fe|ce|comp|cs|it|div|division|batch|pattern|google|classroom|course|sem|semester|20\d{2}|19\d{2}|\d{2})$/;
+const HONORIFIC_RE = /^(?:prof|dr|mr|ms|mrs|sir|madam|miss)$/i;
+
+function normalizeSeparators(value) {
+  return String(value || '').toLowerCase().replace(/_/g, ' ');
+}
+
+function tokenize(value) {
+  return normalizeSeparators(value)
+    .replace(/\bsem(?:ester)?[-\s]*(?:i{1,3}|iv|vi{0,3}|[1-8])\b/gi, ' ')
+    .replace(/\b(?:20\d{2}|\d{2})\s*[-/\s]\s*(?:20\d{2}|\d{2})\b/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+export function cleanPersonName(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/[^a-z\s]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((token) => token && !HONORIFIC_RE.test(token))
+    .join(' ');
+}
+
+export function personNamesMatch(a, b) {
+  const cleanA = cleanPersonName(a);
+  const cleanB = cleanPersonName(b);
+  if (!cleanA || !cleanB) return false;
+  if (cleanA === cleanB) return true;
+  const tokensA = cleanA.split(' ').filter((t) => t.length >= 2);
+  const tokensB = cleanB.split(' ').filter((t) => t.length >= 2);
+  if (!tokensA.length || !tokensB.length) return false;
+  const [shorter, longer] = tokensA.length <= tokensB.length ? [tokensA, new Set(tokensB)] : [tokensB, new Set(tokensA)];
+  return shorter.length >= 2 && shorter.every((token) => longer.has(token));
+}
+
+function splitInstructors(value) {
+  return String(value || '')
+    .split(/[\/,;]+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+function subjectInitialism(name) {
+  const tokens = tokenize(name).filter((t) => !STOP_WORDS.has(t) && t !== 'lab' && t !== 'practical' && t !== 'iii' && t !== 'ii' && t !== 'i');
+  return tokens.map((t) => t[0]).join('');
+}
+
+function subjectInitialisms(name) {
+  const list = [subjectInitialism(name)];
+  if (String(name || '').includes(':')) {
+    const suffix = String(name).split(':').slice(1).join(':');
+    list.push(subjectInitialism(suffix));
+  }
+  return list.filter((entry) => entry.length >= 2);
+}
+
+/**
+ * Matches a Google Classroom course and optional host name against the user's
+ * timetable subjects and slots to suggest a proper course name, subject link, and faculty.
+ */
+export function matchCourseToTimetable({ course, hostName = '', subjects = [], slots = [] }) {
+  if (!course || !subjects.length) return null;
+  const rawTitle = `${course.name || ''} ${course.section || ''}`.trim();
+  const titleTokens = tokenize(course.name || '').filter((t) => !COURSE_NOISE_RE.test(t));
+  const meaningfulCourseTokens = titleTokens.filter((t) => !STOP_WORDS.has(t) && t !== 'lab' && t !== 'practical');
+  const courseIsLab = /\b(?:lab|practical)\b/i.test(normalizeSeparators(course.name || ''));
+
+  const slotMap = new Map();
+  for (const slot of slots) {
+    const list = slotMap.get(slot.subject_id) || [];
+    list.push(slot);
+    slotMap.set(slot.subject_id, list);
+  }
+
+  const allInstructors = [];
+  for (const sub of subjects) allInstructors.push(...splitInstructors(sub.instructor));
+  for (const slot of slots) allInstructors.push(...splitInstructors(slot.instructor));
+
+  let best = null;
+  for (const sub of subjects) {
+    const subSlots = slotMap.get(sub.id) || [];
+    const subCode = String(sub.code || '').trim().toLowerCase();
+    const subTokens = tokenize(sub.name).filter((t) => !STOP_WORDS.has(t) && t !== 'lab' && t !== 'practical');
+    const subIsLab = /\b(?:lab|practical)\b/i.test(sub.name) || (subSlots.length > 0 && subSlots.every((s) => String(s.slot_type).toLowerCase() === 'lab'));
+    const initials = subjectInitialisms(sub.name);
+
+    let titleScore = 0;
+    const cleanedCourse = meaningfulCourseTokens.join(' ');
+    const cleanedSub = subTokens.join(' ');
+    if (cleanedCourse && cleanedSub && cleanedCourse === cleanedSub) {
+      titleScore = 70;
+    } else if (subCode && meaningfulCourseTokens.includes(subCode)) {
+      titleScore = 55;
+    } else if (initials.some((abbr) => meaningfulCourseTokens.includes(abbr))) {
+      titleScore = 52;
+    } else if (subTokens.length && meaningfulCourseTokens.length) {
+      const courseSet = new Set(meaningfulCourseTokens);
+      const overlap = subTokens.filter((t) => courseSet.has(t)).length;
+      if (overlap > 0) {
+        titleScore = Math.round((overlap / subTokens.length) * 55);
+      }
+    }
+    if (titleScore === 0) continue;
+
+    let score = titleScore + (courseIsLab === subIsLab ? 35 : -30);
+    const candidates = [
+      ...subSlots.flatMap((s) => splitInstructors(s.instructor)),
+      ...splitInstructors(sub.instructor),
+    ];
+    const matchedFaculty = hostName ? candidates.find((inst) => personNamesMatch(inst, hostName)) || '' : '';
+    if (matchedFaculty) score += 35;
+
+    if (!best || score > best.score) {
+      const fallbackInst = candidates.find(Boolean) || '';
+      const hostFormatted = hostName ? allInstructors.find((inst) => personNamesMatch(inst, hostName)) || hostName : '';
+      best = {
+        score,
+        subjectId: sub.id,
+        subjectCode: sub.code || '',
+        subjectName: sub.name,
+        properName: sub.name,
+        faculty: matchedFaculty || hostFormatted || fallbackInst || '',
+        rawTitle,
+      };
+    }
+  }
+
+  return best && best.score >= 55 ? best : null;
+}

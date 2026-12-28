@@ -3,14 +3,23 @@ export interface ClassroomStatus {
   connected: boolean;
   email: string;
   driveEnabled: boolean;
+  rostersEnabled?: boolean;
 }
 export interface ClassroomCourse {
   id: string;
   name: string;
+  rawName?: string;
+  customName?: string;
   section: string;
   description: string;
   state: string;
   url: string;
+  faculty?: string;
+  hostName?: string;
+  subjectId?: number | null;
+  subjectCode?: string;
+  subjectName?: string;
+  renamed?: boolean;
 }
 export type ClassroomKind = 'coursework' | 'materials' | 'announcements';
 export interface ClassroomAttachment {

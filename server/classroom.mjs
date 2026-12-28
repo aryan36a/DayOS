@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { queryGet, runSql, withTransaction } from './db.mjs';
-import { normalizeItem, classroomDue, safeUrl, cleanFolder, linkDocument, readLimitedBody, persistImportedFile, MAX_FILE_BYTES } from './classroom-data.mjs';
+import { queryAll, queryGet, runSql, withTransaction } from './db.mjs';
+import { normalizeItem, classroomDue, safeUrl, cleanFolder, linkDocument, readLimitedBody, persistImportedFile, matchCourseToTimetable, MAX_FILE_BYTES } from './classroom-data.mjs';
 
 const BASE_SCOPES = ['openid', 'email',
   'https://www.googleapis.com/auth/classroom.courses.readonly',
@@ -26,6 +26,8 @@ function hasRequiredScopes(scopeValue) {
     .every((scope) => (SCOPE_ALIASES[scope] || [scope]).some((candidate) => granted.has(candidate)));
 }
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
+const ROSTER_SCOPE = 'https://www.googleapis.com/auth/classroom.rosters.readonly';
+const ROSTER_WRITE_SCOPE = 'https://www.googleapis.com/auth/classroom.rosters';
 const COOKIE = 'dayos_classroom_oauth';
 const COOKIE_PATH = '/api/integrations/classroom';
 const RESOURCES = {
@@ -171,18 +173,97 @@ export function createClassroomRouter({ fetchImpl = globalThis.fetch } = {}) {
     if (!resource) throw new ClassroomError('Choose assignments, materials, or announcements.');
     return google(userId, `courses/${checkedId(courseId)}/${resource.path}/${checkedId(itemId)}`);
   }
+  function hasRosterScope(scopesValue) {
+    const scopes = new Set(String(scopesValue || '').split(/\s+/).filter(Boolean));
+    return scopes.has(ROSTER_SCOPE) || scopes.has(ROSTER_WRITE_SCOPE);
+  }
+  async function loadTimetableContext(userId, semesterNumber = null) {
+    let sem = null;
+    if (Number.isFinite(semesterNumber) && semesterNumber > 0) {
+      sem = await queryGet('SELECT id, sem_number FROM semesters WHERE user_id = ? AND sem_number = ?', [userId, semesterNumber]);
+    }
+    if (!sem) {
+      const setting = await queryGet("SELECT value FROM user_settings WHERE user_id = ? AND key = 'active_semester'", [userId]);
+      const activeNum = Number(setting?.value || 0);
+      if (activeNum > 0) {
+        sem = await queryGet('SELECT id, sem_number FROM semesters WHERE user_id = ? AND sem_number = ?', [userId, activeNum]);
+      }
+    }
+    if (!sem) {
+      sem = await queryGet("SELECT id, sem_number FROM semesters WHERE user_id = ? ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, sem_number ASC LIMIT 1", [userId]);
+    }
+    const [allSubjects, semSubjects, semSlots] = await Promise.all([
+      queryAll('SELECT id, semester_id, code, name, instructor FROM subjects WHERE user_id = ?', [userId]),
+      sem ? queryAll('SELECT id, semester_id, code, name, instructor FROM subjects WHERE user_id = ? AND semester_id = ? ORDER BY name ASC', [userId, sem.id]) : Promise.resolve([]),
+      sem ? queryAll('SELECT subject_id, slot_type, instructor FROM timetable_slots WHERE user_id = ? AND semester_id = ?', [userId, sem.id]) : Promise.resolve([]),
+    ]);
+    return { sem, allSubjectsMap: new Map(allSubjects.map((s) => [s.id, s])), semSubjects, semSlots };
+  }
+  async function resolveHostName(userId, course, rostersEnabled) {
+    if (!rostersEnabled) return '';
+    try {
+      const data = await google(userId, `courses/${checkedId(course.id)}/teachers`, { pageSize: 20 });
+      const teachers = Array.isArray(data?.teachers) ? data.teachers : [];
+      const owner = teachers.find((t) => String(t.userId) === String(course.ownerId)) || teachers[0];
+      return String(owner?.profile?.name?.fullName || '').trim();
+    } catch { return ''; }
+  }
+  async function enrichCourses(userId, rawCourses = [], semesterNumber = null) {
+    const [row, overrides, ctx] = await Promise.all([
+      connection(userId),
+      queryAll('SELECT * FROM classroom_course_settings WHERE user_id = ?', [userId]),
+      loadTimetableContext(userId, semesterNumber),
+    ]);
+    const rostersEnabled = hasRosterScope(row.scopes);
+    const overrideMap = new Map(overrides.map((entry) => [String(entry.course_id), entry]));
+    const hostNames = await Promise.all(rawCourses.map((course) => {
+      const saved = overrideMap.get(String(course.id));
+      if (saved?.host_name) return Promise.resolve(saved.host_name);
+      return resolveHostName(userId, course, rostersEnabled);
+    }));
+    return rawCourses.map((course, idx) => {
+      const saved = overrideMap.get(String(course.id));
+      const hostName = hostNames[idx] || '';
+      const auto = matchCourseToTimetable({ course, hostName, subjects: ctx.semSubjects, slots: ctx.semSlots });
+      const linkedId = saved?.subject_id ?? auto?.subjectId ?? null;
+      const linked = linkedId ? ctx.allSubjectsMap.get(linkedId) : null;
+      const name = saved?.custom_name || auto?.properName || course.name;
+      const faculty = saved?.faculty || auto?.faculty || '';
+      return {
+        id: course.id,
+        name,
+        rawName: course.name,
+        customName: saved?.custom_name || '',
+        section: course.section || '',
+        description: course.description || '',
+        state: course.courseState,
+        url: safeUrl(course.alternateLink),
+        faculty,
+        hostName,
+        subjectId: linked ? linked.id : null,
+        subjectCode: linked?.code || auto?.subjectCode || '',
+        subjectName: linked?.name || auto?.subjectName || '',
+        renamed: name !== course.name,
+      };
+    });
+  }
 
   router.get('/status', async (req, res) => {
     const row = await queryGet('SELECT email, scopes, connected_at FROM classroom_connections WHERE user_id = ?', [req.user.id]);
+    const granted = new Set(String(row?.scopes || '').split(/\s+/).filter(Boolean));
     res.json({ configured: Boolean(classroomConfig()), connected: Boolean(row), email: row?.email || '',
-      driveEnabled: Boolean(row?.scopes.split(' ').includes(DRIVE_SCOPE)), connectedAt: row?.connected_at || '' });
+      driveEnabled: granted.has(DRIVE_SCOPE), rostersEnabled: hasRosterScope(row?.scopes), connectedAt: row?.connected_at || '' });
   });
   router.post('/connect', async (req, res) => {
     const config = configRequired();
     const state = crypto.randomBytes(32).toString('base64url');
     const browserToken = crypto.randomBytes(32).toString('base64url');
     const verifier = crypto.randomBytes(48).toString('base64url');
-    const scopes = [...BASE_SCOPES, ...(req.body?.includeDrive === true ? [DRIVE_SCOPE] : [])];
+    const scopes = [
+      ...BASE_SCOPES,
+      ...(req.body?.includeDrive === true ? [DRIVE_SCOPE] : []),
+      ...(req.body?.includeRosters === true ? [ROSTER_SCOPE] : []),
+    ];
     await runSql('DELETE FROM classroom_oauth_states WHERE expires_at < ? OR user_id = ?', [Date.now(), req.user.id]);
     await runSql(`INSERT INTO classroom_oauth_states (state_hash, user_id, browser_hash, verifier, requested_scopes, expires_at) VALUES (?, ?, ?, ?, ?, ?)`,
       [digest(state), req.user.id, digest(browserToken), verifier, scopes.join(' '), Date.now() + 10 * 60 * 1000]);
@@ -245,10 +326,95 @@ export function createClassroomRouter({ fetchImpl = globalThis.fetch } = {}) {
     res.json({ ok: true, revoked });
   }));
   router.get('/courses', async (req, res) => {
+    const semesterId = req.query.semesterId ? Number(req.query.semesterId) : null;
     const data = await google(req.user.id, 'courses', { studentId: 'me', pageSize: 50, pageToken: String(req.query.pageToken || '') });
-    res.json({ courses: (data.courses || []).map((course) => ({ id: course.id, name: course.name, section: course.section || '',
-      description: course.description || '', state: course.courseState, url: safeUrl(course.alternateLink) })), nextPageToken: data.nextPageToken || '' });
+    const courses = await enrichCourses(req.user.id, data.courses || [], semesterId);
+    res.json({ courses, nextPageToken: data.nextPageToken || '' });
   });
+  router.patch('/courses/:courseId', async (req, res) => {
+    const userId = req.user.id;
+    const courseId = String(req.params.courseId || '');
+    checkedId(courseId);
+    const { customName, faculty, subjectId, hostName, rawName } = req.body || {};
+    const existing = await queryGet('SELECT * FROM classroom_course_settings WHERE user_id = ? AND course_id = ?', [userId, courseId]);
+    let resolvedSubjectId = existing?.subject_id ?? null;
+    if (subjectId !== undefined) {
+      if (subjectId === null || subjectId === '') {
+        resolvedSubjectId = null;
+      } else {
+        const sub = await queryGet('SELECT id FROM subjects WHERE id = ? AND user_id = ?', [Number(subjectId), userId]);
+        if (!sub) throw new ClassroomError('Choose one of your subjects.', 404);
+        resolvedSubjectId = sub.id;
+      }
+    }
+    const cleanField = (val, prev = '') => (val === undefined ? prev : String(val || '').trim().slice(0, 200));
+    const nextCustomName = cleanField(customName, existing?.custom_name || '');
+    const nextFaculty = cleanField(faculty, existing?.faculty || '');
+    const nextHostName = cleanField(hostName, existing?.host_name || '');
+    const nextRawName = cleanField(rawName, existing?.raw_name || '');
+    await runSql(`INSERT INTO classroom_course_settings (user_id, course_id, custom_name, faculty, subject_id, host_name, raw_name, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(user_id, course_id) DO UPDATE SET
+        custom_name = excluded.custom_name, faculty = excluded.faculty, subject_id = excluded.subject_id,
+        host_name = excluded.host_name, raw_name = excluded.raw_name, updated_at = excluded.updated_at`,
+    [userId, courseId, nextCustomName, nextFaculty, resolvedSubjectId, nextHostName, nextRawName, new Date().toISOString()]);
+    res.json({ ok: true, courseId, customName: nextCustomName, faculty: nextFaculty, subjectId: resolvedSubjectId, hostName: nextHostName, rawName: nextRawName });
+  });
+  router.post('/courses/auto-match', async (req, res) => exclusive(req.user.id, async () => {
+    const userId = req.user.id;
+    const semesterId = req.body?.semesterId ? Number(req.body.semesterId) : null;
+    const overwrite = req.body?.overwrite === true;
+    const rawCourses = [];
+    const seenCourseIds = new Set();
+    const seenTokens = new Set(['']);
+    let pageToken = '';
+    for (let page = 0; page < 10; page++) {
+      const data = await google(userId, 'courses', { studentId: 'me', pageSize: 50, pageToken });
+      for (const course of data.courses || []) {
+        if (course?.id && !seenCourseIds.has(String(course.id))) {
+          seenCourseIds.add(String(course.id));
+          rawCourses.push(course);
+        }
+      }
+      if (!data.nextPageToken || seenTokens.has(data.nextPageToken)) break;
+      pageToken = data.nextPageToken;
+      seenTokens.add(pageToken);
+    }
+    const [row, existingRows, ctx] = await Promise.all([
+      connection(userId),
+      queryAll('SELECT * FROM classroom_course_settings WHERE user_id = ?', [userId]),
+      loadTimetableContext(userId, semesterId),
+    ]);
+    const rostersEnabled = hasRosterScope(row.scopes);
+    const existingMap = new Map(existingRows.map((entry) => [String(entry.course_id), entry]));
+    const hostNames = await Promise.all(rawCourses.map((course) => {
+      const saved = existingMap.get(String(course.id));
+      return resolveHostName(userId, course, rostersEnabled).then((resolved) => resolved || saved?.host_name || '');
+    }));
+    let updated = 0;
+    const now = new Date().toISOString();
+    await withTransaction(async (tx) => {
+      for (let i = 0; i < rawCourses.length; i++) {
+        const course = rawCourses[i];
+        const hostName = hostNames[i] || '';
+        const existing = existingMap.get(String(course.id));
+        const auto = matchCourseToTimetable({ course, hostName, subjects: ctx.semSubjects, slots: ctx.semSlots });
+        if (!auto && !hostName) continue;
+        const customName = overwrite ? (auto?.properName || '') : (existing?.custom_name || auto?.properName || '');
+        const faculty = overwrite ? (auto?.faculty || '') : (existing?.faculty || auto?.faculty || '');
+        const subjectId = overwrite ? (auto?.subjectId ?? null) : (existing?.subject_id ?? auto?.subjectId ?? null);
+        await runSql(`INSERT INTO classroom_course_settings (user_id, course_id, custom_name, faculty, subject_id, host_name, raw_name, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(user_id, course_id) DO UPDATE SET
+            custom_name = excluded.custom_name, faculty = excluded.faculty, subject_id = excluded.subject_id,
+            host_name = excluded.host_name, raw_name = excluded.raw_name, updated_at = excluded.updated_at`,
+        [userId, String(course.id), customName, faculty, subjectId, hostName, String(course.name || ''), now], tx);
+        updated++;
+      }
+    });
+    const courses = await enrichCourses(userId, rawCourses, semesterId);
+    res.json({ updated, courses });
+  }));
   router.get('/courses/:courseId/items', async (req, res) => {
     const kind = String(req.query.kind || 'coursework');
     const resource = RESOURCES[kind];

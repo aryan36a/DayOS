@@ -17,7 +17,7 @@ Object.assign(process.env, {
 });
 const db = await import('./db.mjs');
 const { createClassroomRouter, decryptTokens, encryptTokens, classroomConfig } = await import('./classroom.mjs');
-const { classroomDue, normalizeMaterials, linkDocument, readLimitedBody } = await import('./classroom-data.mjs');
+const { classroomDue, normalizeMaterials, linkDocument, readLimitedBody, matchCourseToTimetable } = await import('./classroom-data.mjs');
 let server, base, subjectId, otherSubjectId;
 let grantedScopes = '';
 let tokenCalls = 0;
@@ -44,7 +44,12 @@ async function googleMock(input, options = {}) {
   if (url.href === 'https://openidconnect.googleapis.com/v1/userinfo') return json({ sub: 'google-account-1', email: 'student@example.com', email_verified: true });
   if (url.href === 'https://oauth2.googleapis.com/revoke') return json({});
   assert.equal(options.headers.Authorization, 'Bearer fixture-access');
-  if (url.pathname === '/v1/courses') return json({ courses: [{ id: 'course-1', name: 'Machine Learning', courseState: 'ACTIVE' }], nextPageToken: 'courses-page-2' });
+  if (url.pathname === '/v1/courses') {
+    const token = url.searchParams.get('pageToken');
+    if (token === 'courses-page-2') return json({ courses: [], nextPageToken: '' });
+    return json({ courses: [{ id: 'course-1', name: 'Machine Learning', courseState: 'ACTIVE', ownerId: 'teacher-1' }], nextPageToken: 'courses-page-2' });
+  }
+  if (url.pathname === '/v1/courses/course-1/teachers') return json({ teachers: [{ userId: 'teacher-1', profile: { name: { fullName: 'Mahadevi Namose' } } }] });
   if (url.pathname.endsWith('/studentSubmissions')) return json({ studentSubmissions: [{ state: 'RETURNED', assignedGrade: 17, late: false }] });
   if (url.pathname === '/v1/courses/course-1/courseWork') return json({ courseWork: [item], nextPageToken: 'posts-page-2' });
   if (url.pathname === '/v1/courses/course-1/courseWorkMaterials') return json({ courseWorkMaterial: [{ ...item, id: 'material-1' }] });
@@ -275,4 +280,60 @@ test('Google canonical student-submissions scope alias satisfies coursework.me.r
   ].join(' ');
   assert.match((await completeAuth(aliasFlow)).headers.get('location'), /classroom=connected/);
   assert.equal((await request('/disconnect', {})).status, 200);
+});
+test('timetable matching distinguishes lab hosts, maps abbreviations, and respects manual overrides', async () => {
+  const sem = await db.queryGet('SELECT id FROM semesters WHERE user_id = 1 AND sem_number = 1');
+  const mll = (await db.runSql(`INSERT INTO subjects (user_id, semester_id, code, name, instructor, created_at) VALUES (1, ?, 'MLL', 'Machine Learning Lab', 'Dr. Mahadevi Namose', ?)`, [sem.id, new Date().toISOString()])).lastInsertRowid;
+  const gc = (await db.runSql(`INSERT INTO subjects (user_id, semester_id, code, name, instructor, created_at) VALUES (1, ?, 'GC', 'Green Computing', 'Prof. Karan Khedkar', ?)`, [sem.id, new Date().toISOString()])).lastInsertRowid;
+  const semSub = (await db.runSql(`INSERT INTO subjects (user_id, semester_id, code, name, instructor, created_at) VALUES (1, ?, 'SEM', 'Software Engineering and Modelling', 'Prof. Trupti Sonkusare', ?)`, [sem.id, new Date().toISOString()])).lastInsertRowid;
+  const el = (await db.runSql(`INSERT INTO subjects (user_id, semester_id, code, name, instructor, created_at) VALUES (1, ?, 'EL', 'Elective III Lab: Data Visualization and Analytics', 'Prof. Rohini Pitake', ?)`, [sem.id, new Date().toISOString()])).lastInsertRowid;
+  await db.runSql(`INSERT INTO timetable_slots (user_id, semester_id, subject_id, day_of_week, start_time, end_time, slot_type, room, instructor) VALUES (1, ?, ?, 5, '14:15', '16:15', 'Lab', 'A-203', 'Prof. Shital Wadaganve')`, [sem.id, mll]);
+  await db.runSql(`INSERT INTO timetable_slots (user_id, semester_id, subject_id, day_of_week, start_time, end_time, slot_type, room, instructor) VALUES (1, ?, ?, 2, '08:15', '10:15', 'Lab', 'A-210', 'Dr. Mahadevi Namose')`, [sem.id, mll]);
+
+  const subs = await db.queryAll('SELECT id, code, name, instructor FROM subjects WHERE user_id = 1 AND semester_id = ?', [sem.id]);
+  const sl = await db.queryAll('SELECT subject_id, slot_type, instructor FROM timetable_slots WHERE user_id = 1 AND semester_id = ?', [sem.id]);
+
+  const shitalLab = matchCourseToTimetable({ course: { id: '1', name: 'TE-B_26-27_Sem-II_ML_Lab', section: 'TE-B' }, hostName: 'Shital Wadaganve', subjects: subs, slots: sl });
+  assert.equal(shitalLab.subjectId, mll);
+  assert.equal(shitalLab.properName, 'Machine Learning Lab');
+  assert.equal(shitalLab.faculty, 'Prof. Shital Wadaganve');
+
+  const namoseLab = matchCourseToTimetable({ course: { id: '2', name: 'TE 2026-27 SEM-II_ML lab', section: '' }, hostName: 'Mahadevi Namose', subjects: subs, slots: sl });
+  assert.equal(namoseLab.subjectId, mll);
+  assert.equal(namoseLab.faculty, 'Dr. Mahadevi Namose');
+
+  const mlTheory = matchCourseToTimetable({ course: { id: '3', name: 'TE 2026-27 SEM-II ML', section: '' }, hostName: 'Mahadevi Namose', subjects: subs, slots: sl });
+  assert.equal(mlTheory.subjectId, subjectId);
+  assert.equal(mlTheory.properName, 'Machine Learning');
+
+  const gcMatch = matchCourseToTimetable({ course: { id: '4', name: 'TE Green Computing', section: 'B' }, hostName: 'Karan Khedkar', subjects: subs, slots: sl });
+  assert.equal(gcMatch.subjectId, gc);
+  assert.equal(gcMatch.faculty, 'Prof. Karan Khedkar');
+
+  const semMatch = matchCourseToTimetable({ course: { id: '5', name: 'Software Engineering and Modelling', section: 'TE B Div' }, hostName: 'Trupti Sonkusare', subjects: subs, slots: sl });
+  assert.equal(semMatch.subjectId, semSub);
+  assert.equal(semMatch.faculty, 'Prof. Trupti Sonkusare');
+
+  const dvaLab = matchCourseToTimetable({ course: { id: '6', name: 'DVA Lab', section: '' }, hostName: 'Rohini Pitake', subjects: subs, slots: sl });
+  assert.equal(dvaLab.subjectId, el);
+
+  const flowRes = await request('/connect', { includeDrive: false, includeRosters: true });
+  const flowUrl = new URL((await flowRes.json()).url);
+  grantedScopes = flowUrl.searchParams.get('scope');
+  await request(`/callback?state=${flowUrl.searchParams.get('state')}&code=fixture-code`, undefined, 1, { Cookie: flowRes.headers.get('set-cookie').split(';')[0] });
+  assert.equal((await (await request('/status')).json()).rostersEnabled, true);
+
+  const autoRes = await (await request('/courses/auto-match', { semesterId: 1 })).json();
+  assert.equal(autoRes.updated, 1);
+  assert.equal(autoRes.courses[0].hostName, 'Mahadevi Namose');
+  assert.equal(autoRes.courses[0].faculty, 'Dr. Mahadevi Namose');
+
+  const badPatch = await fetch(`${base}/courses/course-1`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:5173', 'x-test-user': '1' }, body: JSON.stringify({ subjectId: otherSubjectId }) });
+  assert.equal(badPatch.status, 404);
+
+  const patchRes = await fetch(`${base}/courses/course-1`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:5173', 'x-test-user': '1' }, body: JSON.stringify({ customName: 'ML (Custom)', faculty: 'Dr. Mahadevi Namose', subjectId }) });
+  assert.equal(patchRes.status, 200);
+  const preserved = await (await request('/courses/auto-match', { semesterId: 1 })).json();
+  assert.equal(preserved.courses[0].name, 'ML (Custom)');
+  assert.equal(preserved.courses[0].faculty, 'Dr. Mahadevi Namose');
 });
