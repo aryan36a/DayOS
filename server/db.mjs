@@ -224,7 +224,7 @@ export async function seedUserDefaults(userId, displayName = 'Student', tx = nul
   }
 }
 
-const SCHEMA_VERSION = '7';
+const SCHEMA_VERSION = '8';
 
 export async function closeDb() {
   try {
@@ -533,7 +533,99 @@ export async function initSchema() {
   await migrateSlotInstructor();
   await migrateAssignmentsAndTodos();
   await migrateClassroom();
+  await migrateUsageTracking();
   await setSetting('schema_version', SCHEMA_VERSION);
+}
+
+async function migrateUsageTracking() {
+  await execSql(`
+    CREATE TABLE IF NOT EXISTS usage_sessions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      session_key TEXT NOT NULL,
+      started_at TEXT NOT NULL,
+      last_seen_at TEXT NOT NULL,
+      ended_at TEXT DEFAULT '',
+      active_seconds INTEGER NOT NULL DEFAULT 0,
+      idle_seconds INTEGER NOT NULL DEFAULT 0,
+      page_views INTEGER NOT NULL DEFAULT 0,
+      actions_count INTEGER NOT NULL DEFAULT 0,
+      api_requests_count INTEGER NOT NULL DEFAULT 0,
+      entry_page TEXT DEFAULT '',
+      last_page TEXT DEFAULT '',
+      device_type TEXT DEFAULT 'desktop',
+      os_name TEXT DEFAULT '',
+      browser_name TEXT DEFAULT '',
+      is_pwa INTEGER NOT NULL DEFAULT 0,
+      viewport TEXT DEFAULT '',
+      timezone TEXT DEFAULT '',
+      ip_address TEXT DEFAULT '',
+      user_agent TEXT DEFAULT '',
+      UNIQUE(user_id, session_key)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_usage_sessions_user_started
+      ON usage_sessions(user_id, started_at DESC);
+
+    CREATE INDEX IF NOT EXISTS idx_usage_sessions_last_seen
+      ON usage_sessions(last_seen_at DESC);
+
+    CREATE TABLE IF NOT EXISTS usage_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      session_key TEXT DEFAULT '',
+      event_type TEXT NOT NULL,
+      page TEXT DEFAULT '',
+      action TEXT DEFAULT '',
+      route TEXT DEFAULT '',
+      method TEXT DEFAULT '',
+      status_code INTEGER,
+      latency_ms INTEGER,
+      duration_seconds INTEGER NOT NULL DEFAULT 0,
+      meta_json TEXT DEFAULT '{}',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_usage_events_user_time
+      ON usage_events(user_id, created_at DESC);
+
+    CREATE INDEX IF NOT EXISTS idx_usage_events_time
+      ON usage_events(created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS usage_daily_user_stats (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      date TEXT NOT NULL,
+      sessions_count INTEGER NOT NULL DEFAULT 0,
+      active_seconds INTEGER NOT NULL DEFAULT 0,
+      idle_seconds INTEGER NOT NULL DEFAULT 0,
+      page_views INTEGER NOT NULL DEFAULT 0,
+      actions_count INTEGER NOT NULL DEFAULT 0,
+      api_requests INTEGER NOT NULL DEFAULT 0,
+      mutations_count INTEGER NOT NULL DEFAULT 0,
+      errors_count INTEGER NOT NULL DEFAULT 0,
+      total_latency_ms INTEGER NOT NULL DEFAULT 0,
+      last_active_at TEXT DEFAULT '',
+      PRIMARY KEY (user_id, date)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_usage_daily_date
+      ON usage_daily_user_stats(date, user_id);
+
+    CREATE TABLE IF NOT EXISTS usage_dimension_daily (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      date TEXT NOT NULL,
+      dim_type TEXT NOT NULL,
+      dim_key TEXT NOT NULL,
+      hits INTEGER NOT NULL DEFAULT 0,
+      seconds INTEGER NOT NULL DEFAULT 0,
+      errors INTEGER NOT NULL DEFAULT 0,
+      total_latency_ms INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (user_id, date, dim_type, dim_key)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_usage_dim_user_type_date
+      ON usage_dimension_daily(user_id, dim_type, date);
+  `);
 }
 
 async function migrateClassroom() {

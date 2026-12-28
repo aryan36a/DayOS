@@ -1,3 +1,5 @@
+import { getActiveUsageSessionKey } from './usageTracker';
+
 export class ApiError extends Error {
   status: number;
   constructor(message: string, status: number) {
@@ -7,10 +9,12 @@ export class ApiError extends Error {
 }
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
+  const sid = getActiveUsageSessionKey();
   const res = await fetch(url, {
     credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
+      ...(sid ? { 'X-DayOS-Session': sid } : {}),
       ...(options?.headers || {}),
     },
     ...options,
@@ -51,6 +55,10 @@ export const api = {
       const xhr = new XMLHttpRequest();
       xhr.open('POST', url, true);
       xhr.withCredentials = true;
+      const sid = getActiveUsageSessionKey();
+      if (sid) {
+        xhr.setRequestHeader('X-DayOS-Session', sid);
+      }
 
       if (onProgress) {
         onProgress({ loaded: 0, total: 0, percent: 0 });

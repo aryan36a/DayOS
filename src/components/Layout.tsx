@@ -17,14 +17,30 @@ import {
   Upload,
   Menu,
   X,
+  EyeOff,
+  Lock,
+  Unlock,
 } from 'lucide-react';
-import type { AppSettings, AuthUser, PageKey, Semester } from '../types';
+import type {
+  AdminUserRecord,
+  AppSettings,
+  AuthUser,
+  ImpersonationState,
+  PageKey,
+  Semester,
+} from '../types';
 
 interface LayoutProps {
   page: PageKey;
   onNavigate: (page: PageKey) => void;
   settings: AppSettings;
   currentUser: AuthUser | null;
+  actorUser?: AuthUser | null;
+  impersonating?: ImpersonationState | null;
+  adminUsers?: AdminUserRecord[];
+  onImpersonateUser?: (userId: number, readOnly?: boolean) => void;
+  onToggleImpersonateReadOnly?: (readOnly: boolean) => void;
+  onExitImpersonation?: () => void;
   pendingApprovalsCount?: number;
   semesters: Semester[];
   selectedSemesterId: number;
@@ -55,6 +71,12 @@ export function Layout({
   onNavigate,
   settings,
   currentUser,
+  actorUser,
+  impersonating,
+  adminUsers = [],
+  onImpersonateUser,
+  onToggleImpersonateReadOnly,
+  onExitImpersonation,
   pendingApprovalsCount = 0,
   semesters,
   selectedSemesterId,
@@ -86,10 +108,10 @@ export function Layout({
   } | null>(null);
   const dockTouchRef = useRef<{ x: number; y: number } | null>(null);
 
-  const navItems =
-    currentUser?.role === 'admin'
-      ? [...NAV_ITEMS, { key: 'admin' as PageKey, label: 'Admin', icon: ShieldCheck }]
-      : NAV_ITEMS;
+  const isAdminActor = (actorUser ?? currentUser)?.role === 'admin';
+  const navItems = isAdminActor
+    ? [...NAV_ITEMS, { key: 'admin' as PageKey, label: 'Admin', icon: ShieldCheck }]
+    : NAV_ITEMS;
 
   const primaryMobileKeys: PageKey[] = ['overview', 'college', 'todos', 'expenses'];
   const primaryMobileItems = navItems.filter((item) => primaryMobileKeys.includes(item.key));
@@ -231,8 +253,115 @@ export function Layout({
 
   return (
     <div className="flex min-h-screen flex-col bg-[#050506] text-zinc-100 pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:pb-0">
+      {/* Sticky Navigation Wrapper */}
+      <div className="sticky top-0 z-30">
+        {impersonating?.active && (
+          <div className="border-b border-amber-500/25 bg-[#120f08]/95 px-3 py-2 backdrop-blur-md sm:px-6">
+            <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-400/35 bg-amber-400/15 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-amber-200">
+                  <EyeOff className="h-3 w-3" />
+                  Anonymous View
+                </span>
+                <span className="text-zinc-200">
+                  Viewing{' '}
+                  <strong className="font-semibold text-white">
+                    {impersonating.targetUser.displayName}
+                  </strong>{' '}
+                  <span className="font-mono text-[11px] text-zinc-400">
+                    (@{impersonating.targetUser.username})
+                  </span>
+                </span>
+                {impersonating.targetUser.status !== 'approved' && (
+                  <span className="rounded border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 font-mono text-[10px] capitalize text-rose-300">
+                    {impersonating.targetUser.status}
+                  </span>
+                )}
+                <span className="hidden font-mono text-[10px] text-zinc-500 lg:inline">
+                  · Silent &amp; untracked
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {onImpersonateUser && adminUsers.length > 1 && (
+                  <select
+                    aria-label="Switch viewed user"
+                    value={impersonating.targetUser.id}
+                    onChange={(e) => {
+                      const nextId = Number(e.target.value);
+                      if (nextId && nextId !== impersonating.targetUser.id) {
+                        onImpersonateUser(nextId, impersonating.readOnly);
+                      }
+                    }}
+                    className="max-w-[160px] truncate rounded-md border border-white/[0.12] bg-[#0b0b0e] px-2 py-1 text-[11px] text-zinc-200 outline-none hover:border-white/25"
+                  >
+                    {adminUsers
+                      .filter((u) => u.id !== (actorUser?.id ?? -1))
+                      .map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.display_name} (@{u.username})
+                        </option>
+                      ))}
+                  </select>
+                )}
+
+                {onToggleImpersonateReadOnly && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleImpersonateReadOnly(!impersonating.readOnly)}
+                    title={
+                      impersonating.readOnly
+                        ? 'Read-Only active: click to allow edits on this profile'
+                        : 'Edit Mode active: click to lock profile to Read-Only'
+                    }
+                    className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium transition ${
+                      impersonating.readOnly
+                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20'
+                        : 'border-amber-400/40 bg-amber-400/20 text-amber-200 hover:bg-amber-400/30'
+                    }`}
+                  >
+                    {impersonating.readOnly ? (
+                      <>
+                        <Lock className="h-3 w-3" />
+                        Read-Only
+                      </>
+                    ) : (
+                      <>
+                        <Unlock className="h-3 w-3" />
+                        Edits Enabled
+                      </>
+                    )}
+                  </button>
+                )}
+
+                {page !== 'admin' && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('admin')}
+                    className="inline-flex items-center gap-1 rounded-md border border-white/[0.12] bg-white/[0.05] px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-white/[0.1]"
+                  >
+                    <ShieldCheck className="h-3 w-3" />
+                    Admin
+                  </button>
+                )}
+
+                {onExitImpersonation && (
+                  <button
+                    type="button"
+                    onClick={onExitImpersonation}
+                    className="inline-flex items-center gap-1 rounded-md bg-zinc-100 px-2.5 py-1 text-[11px] font-semibold text-zinc-950 transition hover:bg-white"
+                  >
+                    <X className="h-3 w-3" />
+                    Exit Profile
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
       {/* Sleek Top Navigation Bar (Linear / Vercel style) */}
-      <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#050506]/85 backdrop-blur-md">
+      <header className="border-b border-white/[0.08] bg-[#050506]/85 backdrop-blur-md">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
           {/* Brand + Active Sem */}
           <div className="flex items-center gap-3">
@@ -317,6 +446,7 @@ export function Layout({
           })}
         </div>
       </header>
+      </div>
 
       {/* Main Container (swipe left/right on mobile to switch tabs) */}
       <main

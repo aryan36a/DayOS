@@ -2,7 +2,9 @@ import crypto from 'node:crypto';
 import { getSetting, queryGet, runSql, seedUserDefaults } from './db.mjs';
 
 const COOKIE_NAME = 'dayos_session';
+const ADMIN_VIEW_COOKIE = 'dayos_admin_view';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const ADMIN_VIEW_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 const USER_CACHE_TTL_MS = 5000;
 
 let cachedUsersExist = null;
@@ -117,24 +119,16 @@ async function getSecret() {
   return 'fallback-dev-secret';
 }
 
-export async function createSessionToken(user, remember = true) {
-  const exp = Date.now() + (remember ? SESSION_TTL_MS : 24 * 60 * 60 * 1000);
-  const payload = Buffer.from(
-    JSON.stringify({
-      uid: user.id,
-      tv: user.token_version ?? 1,
-      exp,
-      nonce: crypto.randomBytes(8).toString('hex'),
-    })
-  ).toString('base64url');
+async function signTokenPayload(data) {
+  const payload = Buffer.from(JSON.stringify(data)).toString('base64url');
   const sig = crypto
     .createHmac('sha256', await getSecret())
     .update(payload)
     .digest('base64url');
-  return { token: `${payload}.${sig}`, maxAgeMs: remember ? SESSION_TTL_MS : undefined };
+  return `${payload}.${sig}`;
 }
 
-export async function verifySessionAndLoadUser(token) {
+async function verifyTokenPayload(token) {
   if (!token || typeof token !== 'string' || !token.includes('.')) return null;
   const parts = token.split('.');
   if (parts.length !== 2) return null;
@@ -147,20 +141,29 @@ export async function verifySessionAndLoadUser(token) {
   const b = Buffer.from(expectedSig);
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
 
-  let decoded;
   try {
-    decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    if (typeof decoded?.exp !== 'number' || decoded.exp <= Date.now()) return null;
+    return decoded;
   } catch {
     return null;
   }
+}
 
-  if (
-    typeof decoded?.exp !== 'number' ||
-    decoded.exp <= Date.now() ||
-    typeof decoded?.uid !== 'number'
-  ) {
-    return null;
-  }
+export async function createSessionToken(user, remember = true) {
+  const exp = Date.now() + (remember ? SESSION_TTL_MS : 24 * 60 * 60 * 1000);
+  const token = await signTokenPayload({
+    uid: user.id,
+    tv: user.token_version ?? 1,
+    exp,
+    nonce: crypto.randomBytes(8).toString('hex'),
+  });
+  return { token, maxAgeMs: remember ? SESSION_TTL_MS : undefined };
+}
+
+export async function verifySessionAndLoadUser(token) {
+  const decoded = await verifyTokenPayload(token);
+  if (!decoded || typeof decoded.uid !== 'number') return null;
 
   const now = Date.now();
   const cached = userAuthCache.get(decoded.uid);
@@ -191,6 +194,51 @@ export async function verifySessionAndLoadUser(token) {
   };
 }
 
+export async function createAdminViewToken(adminUserId, targetUserId, readOnly = true) {
+  const iat = Date.now();
+  const exp = iat + ADMIN_VIEW_TTL_MS;
+  return signTokenPayload({
+    aid: Number(adminUserId),
+    tid: Number(targetUserId),
+    ro: readOnly !== false,
+    iat,
+    exp,
+    nonce: crypto.randomBytes(8).toString('hex'),
+  });
+}
+
+export async function verifyAdminViewToken(token, adminUserId) {
+  const decoded = await verifyTokenPayload(token);
+  if (
+    !decoded ||
+    typeof decoded.aid !== 'number' ||
+    typeof decoded.tid !== 'number' ||
+    Number(decoded.aid) !== Number(adminUserId) ||
+    Number(decoded.tid) === Number(adminUserId)
+  ) {
+    return null;
+  }
+
+  const target = await queryGet(
+    'SELECT id, username, display_name, role, status FROM users WHERE id = ?',
+    [decoded.tid]
+  );
+  if (!target) return null;
+
+  return {
+    active: true,
+    readOnly: decoded.ro !== false,
+    startedAt: new Date(typeof decoded.iat === 'number' ? decoded.iat : Date.now()).toISOString(),
+    targetUser: {
+      id: target.id,
+      username: target.username,
+      displayName: target.display_name,
+      role: target.role,
+      status: target.status,
+    },
+  };
+}
+
 export function setSessionCookie(res, token, maxAgeMs) {
   res.cookie(COOKIE_NAME, token, {
     httpOnly: true,
@@ -205,46 +253,94 @@ export function clearSessionCookie(res) {
   res.clearCookie(COOKIE_NAME, { path: '/' });
 }
 
+export function setAdminViewCookie(res, token) {
+  res.cookie(ADMIN_VIEW_COOKIE, token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production' && process.env.COOKIE_SECURE === 'true',
+    path: '/',
+    maxAge: ADMIN_VIEW_TTL_MS,
+  });
+}
+
+export function clearAdminViewCookie(res) {
+  res.clearCookie(ADMIN_VIEW_COOKIE, { path: '/' });
+}
+
+export async function resolveRequestAuth(req, res = null) {
+  let actor = null;
+  let setupRequired = false;
+
+  if (isAuthDisabled()) {
+    let devUser = await queryGet(
+      "SELECT id, username, display_name, role, status FROM users WHERE status = 'approved' ORDER BY id ASC LIMIT 1"
+    );
+    if (!devUser) {
+      const now = new Date().toISOString();
+      const { hash, salt } = hashPassword('dev-only-pass');
+      await runSql(
+        `INSERT OR IGNORE INTO users (id, username, display_name, password_hash, password_salt, role, status, token_version, created_at, approved_at)
+         VALUES (1, 'admin', 'Admin', ?, ?, 'admin', 'approved', 1, ?, ?)`,
+        [hash, salt, now, now]
+      );
+      await seedUserDefaults(1, 'Admin');
+      devUser = await queryGet(
+        'SELECT id, username, display_name, role, status FROM users WHERE id = 1'
+      );
+    }
+    actor = {
+      id: devUser.id,
+      username: devUser.username,
+      displayName: devUser.display_name,
+      role: devUser.role,
+      status: devUser.status,
+    };
+  } else {
+    const usersExist = await hasAnyUsers();
+    setupRequired = !usersExist;
+    if (usersExist) {
+      const token = req.cookies?.[COOKIE_NAME];
+      actor = await verifySessionAndLoadUser(token);
+    }
+  }
+
+  if (!actor) {
+    return { setupRequired, actor: null, user: null, impersonating: null };
+  }
+
+  let impersonating = null;
+  const viewToken = req.cookies?.[ADMIN_VIEW_COOKIE];
+  if (viewToken && actor.role === 'admin' && actor.status === 'approved') {
+    impersonating = await verifyAdminViewToken(viewToken, actor.id);
+    if (!impersonating && res) {
+      clearAdminViewCookie(res);
+    }
+  } else if (viewToken && res) {
+    clearAdminViewCookie(res);
+  }
+
+  return {
+    setupRequired: false,
+    actor,
+    user: impersonating ? impersonating.targetUser : actor,
+    impersonating,
+  };
+}
+
 export async function requireAuth(req, res, next) {
   try {
-    if (isAuthDisabled()) {
-      let devUser = await queryGet(
-        "SELECT id, username, display_name, role, status FROM users WHERE status = 'approved' ORDER BY id ASC LIMIT 1"
-      );
-      if (!devUser) {
-        const now = new Date().toISOString();
-        const { hash, salt } = hashPassword('dev-only-pass');
-        await runSql(
-          `INSERT OR IGNORE INTO users (id, username, display_name, password_hash, password_salt, role, status, token_version, created_at, approved_at)
-           VALUES (1, 'admin', 'Admin', ?, ?, 'admin', 'approved', 1, ?, ?)`,
-          [hash, salt, now, now]
-        );
-        await seedUserDefaults(1, 'Admin');
-        devUser = await queryGet(
-          "SELECT id, username, display_name, role, status FROM users WHERE id = 1"
-        );
-      }
-      req.user = {
-        id: devUser.id,
-        username: devUser.username,
-        displayName: devUser.display_name,
-        role: devUser.role,
-        status: devUser.status,
-      };
-      return next();
-    }
-
-    if (!(await hasAnyUsers())) {
+    const auth = await resolveRequestAuth(req, res);
+    if (auth.setupRequired) {
       return res.status(401).json({ error: 'Setup required', setupRequired: true });
     }
-
-    const token = req.cookies?.[COOKIE_NAME];
-    const user = await verifySessionAndLoadUser(token);
-    if (!user) {
+    if (!auth.actor || !auth.user) {
       return res.status(401).json({ error: 'Authentication required' });
     }
 
-    req.user = user;
+    req.actorUser = auth.actor;
+    req.user = auth.user;
+    req.impersonating = auth.impersonating;
+    req.isImpersonating = Boolean(auth.impersonating?.active);
     next();
   } catch (err) {
     next(err);
@@ -252,7 +348,8 @@ export async function requireAuth(req, res, next) {
 }
 
 export function requireAdmin(req, res, next) {
-  if (!req.user || req.user.role !== 'admin' || req.user.status !== 'approved') {
+  const actor = req.actorUser || req.user;
+  if (!actor || actor.role !== 'admin' || actor.status !== 'approved') {
     return res.status(403).json({ error: 'Admin access required' });
   }
   next();

@@ -31,6 +31,10 @@ import {
   verifySessionAndLoadUser,
   setSessionCookie,
   clearSessionCookie,
+  createAdminViewToken,
+  setAdminViewCookie,
+  clearAdminViewCookie,
+  resolveRequestAuth,
   requireAuth,
   requireAdmin,
   invalidateUserAuthCache,
@@ -46,6 +50,14 @@ import { computeAttendanceStats, recalcGoalProgress } from './stats.mjs';
 import { isS3Configured, s3PutObject, s3GetObject, s3DeleteObject } from './s3.mjs';
 import { createClassroomRouter } from './classroom.mjs';
 import { safeUrl } from './classroom-data.mjs';
+import {
+  flushUsageTracker,
+  usageTrackingMiddleware,
+  collectClientUsage,
+  recordServerAuthOrWebhookEvent,
+  buildPlatformAnalytics,
+  buildUserDetailedAnalytics,
+} from './usage.mjs';
 
 await initSchema();
 
@@ -72,57 +84,31 @@ app.get('/api/health', (_req, res) => {
 });
 
 // ---------------- AUTH (MULTI-USER + ADMIN APPROVAL) ----------------
-async function buildAuthStatus(req) {
-  if (isAuthDisabled()) {
-    const devUser = await queryGet(
-      "SELECT id, username, display_name, role, status FROM users WHERE status = 'approved' ORDER BY id ASC LIMIT 1"
-    );
-    const user = devUser
-      ? {
-          id: devUser.id,
-          username: devUser.username,
-          displayName: devUser.display_name,
-          role: devUser.role,
-          status: devUser.status,
-        }
-      : { id: 1, username: 'admin', displayName: 'Admin', role: 'admin', status: 'approved' };
-    const pendingRow =
-      user.role === 'admin'
-        ? await queryGet("SELECT COUNT(*) as c FROM users WHERE status = 'pending'")
-        : null;
-    return {
-      authenticated: true,
-      setupRequired: false,
-      authDisabled: true,
-      user,
-      pendingApprovalsCount: pendingRow?.c || 0,
-    };
-  }
-
-  const usersExist = await hasAnyUsers();
-  const token = req.cookies?.dayos_session;
-  const user = usersExist ? await verifySessionAndLoadUser(token) : null;
+async function buildAuthStatus(req, res = null) {
+  const auth = await resolveRequestAuth(req, res);
   let pendingApprovalsCount = 0;
-  if (user?.role === 'admin') {
+  if (auth.actor?.role === 'admin') {
     const row = await queryGet("SELECT COUNT(*) as c FROM users WHERE status = 'pending'");
     pendingApprovalsCount = row?.c || 0;
   }
 
   return {
-    authenticated: Boolean(user),
-    setupRequired: !usersExist,
-    authDisabled: false,
-    user,
+    authenticated: Boolean(auth.actor && auth.user),
+    setupRequired: auth.setupRequired,
+    authDisabled: isAuthDisabled(),
+    user: auth.user,
+    actor: auth.actor,
+    impersonating: auth.impersonating,
     pendingApprovalsCount,
   };
 }
 
 app.get('/api/auth/status', async (req, res) => {
-  res.json(await buildAuthStatus(req));
+  res.json(await buildAuthStatus(req, res));
 });
 
 app.get('/api/bootstrap', async (req, res) => {
-  const auth = await buildAuthStatus(req);
+  const auth = await buildAuthStatus(req, res);
   if (!auth.authenticated || !auth.user) {
     return res.json({ auth, settings: null, semesters: null });
   }
@@ -287,7 +273,18 @@ app.post('/api/auth/login', async (req, res) => {
   ]);
 
   const { token, maxAgeMs } = await createSessionToken(user, Boolean(remember));
+  clearAdminViewCookie(res);
   setSessionCookie(res, token, maxAgeMs);
+  recordServerAuthOrWebhookEvent({
+    userId: user.id,
+    eventType: 'auth',
+    action: 'auth_login',
+    route: '/api/auth/login',
+    method: 'POST',
+    statusCode: 200,
+    ipAddress: ip,
+    userAgent: req.headers['user-agent'] || '',
+  });
   res.json({
     ok: true,
     user: {
@@ -302,17 +299,39 @@ app.post('/api/auth/login', async (req, res) => {
 
 app.post('/api/auth/logout', (_req, res) => {
   clearSessionCookie(res);
+  clearAdminViewCookie(res);
   res.json({ ok: true });
 });
 
 app.post('/api/auth/logout-all', requireAuth, async (req, res) => {
+  if (req.isImpersonating) {
+    return res.status(403).json({
+      error: 'Cannot revoke sessions while viewing another user profile anonymously.',
+    });
+  }
   await runSql('UPDATE users SET token_version = token_version + 1 WHERE id = ?', [req.user.id]);
   invalidateUserAuthCache(req.user.id);
   clearSessionCookie(res);
+  clearAdminViewCookie(res);
+  recordServerAuthOrWebhookEvent({
+    userId: req.user.id,
+    eventType: 'auth',
+    action: 'auth_logout_all',
+    route: '/api/auth/logout-all',
+    method: 'POST',
+    statusCode: 200,
+    ipAddress: getClientIp(req),
+    userAgent: req.headers['user-agent'] || '',
+  });
   res.json({ ok: true });
 });
 
 app.post('/api/auth/change-passcode', requireAuth, async (req, res) => {
+  if (req.isImpersonating) {
+    return res.status(403).json({
+      error: 'Cannot change password while viewing another user profile anonymously. Use Admin Console to reset passwords.',
+    });
+  }
   const { currentPasscode, newPasscode } = req.body || {};
   const user = await queryGet('SELECT * FROM users WHERE id = ?', [req.user.id]);
   if (!user) return res.status(404).json({ error: 'User not found' });
@@ -382,6 +401,20 @@ app.post('/api/sleep/webhook', async (req, res) => {
   const now = new Date();
   const nowIso = now.toISOString();
   const todayLocal = toLocalDateStr(now);
+
+  if (event === 'sleep' || event === 'sleep_ping' || event === 'wake') {
+    recordServerAuthOrWebhookEvent({
+      userId,
+      eventType: 'webhook',
+      action: 'sleep_webhook_triggered',
+      route: '/api/sleep/webhook',
+      method: 'POST',
+      statusCode: 200,
+      ipAddress: getClientIp(req),
+      userAgent: req.headers['user-agent'] || '',
+      meta: { event, source },
+    });
+  }
 
   const openSession = await queryGet(
     "SELECT * FROM sleep_logs WHERE user_id = ? AND wake_at = '' ORDER BY id DESC LIMIT 1",
@@ -457,7 +490,138 @@ app.post('/api/sleep/webhook', async (req, res) => {
 
 // Protect all data endpoints below
 app.use('/api', requireAuth);
+
+// Anonymous Admin Impersonation Guard (read-only enforcement + OAuth account-link safety)
+app.use('/api', (req, res, next) => {
+  if (!req.isImpersonating) return next();
+  const pathOnly = String(req.originalUrl || req.url || '').split('?')[0];
+  if (
+    pathOnly.startsWith('/api/admin') ||
+    pathOnly === '/api/auth/logout' ||
+    pathOnly === '/api/usage/collect'
+  ) {
+    return next();
+  }
+  if (
+    pathOnly === '/api/integrations/classroom/connect' ||
+    pathOnly === '/api/integrations/classroom/callback' ||
+    pathOnly === '/api/integrations/classroom/disconnect'
+  ) {
+    return res.status(403).json({
+      error: 'Google Classroom account linking is disabled during anonymous profile access.',
+    });
+  }
+  if (req.impersonating?.readOnly && req.method !== 'GET' && req.method !== 'HEAD') {
+    return res.status(403).json({
+      error: 'Anonymous view is read-only. Enable Edit Mode in the admin bar to make changes.',
+      readOnlyBlocked: true,
+    });
+  }
+  next();
+});
+
+app.use('/api', usageTrackingMiddleware);
 app.use('/api/integrations/classroom', createClassroomRouter());
+
+// ---------------- CLIENT USAGE TRACKING ----------------
+app.post(
+  '/api/usage/collect',
+  express.text({ type: 'text/plain', limit: '256kb' }),
+  async (req, res) => {
+    if (req.isImpersonating) {
+      return res.json({ ok: true, ignored: true });
+    }
+    let body = req.body;
+    if (typeof body === 'string') {
+      try {
+        body = JSON.parse(body);
+      } catch {
+        body = {};
+      }
+    }
+    await collectClientUsage({
+      userId: req.user.id,
+      body,
+      userAgent: req.headers['user-agent'] || '',
+      ipAddress: getClientIp(req),
+    });
+    res.json({ ok: true });
+  }
+);
+
+// ---------------- ADMIN ANONYMOUS PROFILE ACCESS ----------------
+app.post('/api/admin/impersonate', requireAdmin, async (req, res) => {
+  const actorId = req.actorUser?.id ?? req.user.id;
+  const targetId = Number(req.body?.userId);
+  const readOnly = req.body?.readOnly !== false;
+
+  if (!targetId || targetId === actorId) {
+    clearAdminViewCookie(res);
+    return res.json({ ok: true, impersonating: null });
+  }
+
+  const target = await queryGet(
+    'SELECT id, username, display_name, role, status FROM users WHERE id = ?',
+    [targetId]
+  );
+  if (!target) {
+    return res.status(404).json({ error: 'Target user not found' });
+  }
+
+  const token = await createAdminViewToken(actorId, target.id, readOnly);
+  setAdminViewCookie(res, token);
+  res.json({
+    ok: true,
+    impersonating: {
+      active: true,
+      readOnly,
+      startedAt: new Date().toISOString(),
+      targetUser: {
+        id: target.id,
+        username: target.username,
+        displayName: target.display_name,
+        role: target.role,
+        status: target.status,
+      },
+    },
+  });
+});
+
+app.patch('/api/admin/impersonate', requireAdmin, async (req, res) => {
+  const actorId = req.actorUser?.id ?? req.user.id;
+  if (!req.isImpersonating || !req.impersonating?.targetUser?.id) {
+    return res.status(400).json({ error: 'Not currently accessing another profile' });
+  }
+  const readOnly = req.body?.readOnly !== false;
+  const target = req.impersonating.targetUser;
+  const token = await createAdminViewToken(actorId, target.id, readOnly);
+  setAdminViewCookie(res, token);
+  res.json({
+    ok: true,
+    impersonating: {
+      ...req.impersonating,
+      readOnly,
+    },
+  });
+});
+
+app.post('/api/admin/impersonate/stop', requireAdmin, (_req, res) => {
+  clearAdminViewCookie(res);
+  res.json({ ok: true, impersonating: null });
+});
+
+// ---------------- ADMIN USAGE ANALYTICS ----------------
+app.get('/api/admin/analytics/overview', requireAdmin, async (req, res) => {
+  const days = req.query.days ? Number(req.query.days) : 30;
+  res.json(await buildPlatformAnalytics(days));
+});
+
+app.get('/api/admin/analytics/users/:id', requireAdmin, async (req, res) => {
+  const days = req.query.days ? Number(req.query.days) : 30;
+  const data = await buildUserDetailedAnalytics(Number(req.params.id), days);
+  if (!data) return res.status(404).json({ error: 'User not found' });
+  res.json(data);
+});
 
 // ---------------- ADMIN USER MANAGEMENT ----------------
 app.get('/api/admin/users', requireAdmin, async (_req, res) => {
@@ -485,7 +649,8 @@ app.post('/api/admin/users/:id/approve', requireAdmin, async (req, res) => {
 
 app.post('/api/admin/users/:id/reject', requireAdmin, async (req, res) => {
   const id = Number(req.params.id);
-  if (id === req.user.id) return res.status(400).json({ error: 'Cannot reject your own admin account' });
+  const actorId = req.actorUser?.id ?? req.user.id;
+  if (id === actorId) return res.status(400).json({ error: 'Cannot reject your own admin account' });
   const target = await queryGet('SELECT * FROM users WHERE id = ?', [id]);
   if (!target) return res.status(404).json({ error: 'User not found' });
   if (target.role === 'admin') return res.status(400).json({ error: 'Cannot reject an admin account' });
@@ -500,7 +665,8 @@ app.post('/api/admin/users/:id/reject', requireAdmin, async (req, res) => {
 
 app.post('/api/admin/users/:id/suspend', requireAdmin, async (req, res) => {
   const id = Number(req.params.id);
-  if (id === req.user.id) return res.status(400).json({ error: 'Cannot suspend your own admin account' });
+  const actorId = req.actorUser?.id ?? req.user.id;
+  if (id === actorId) return res.status(400).json({ error: 'Cannot suspend your own admin account' });
   const target = await queryGet('SELECT * FROM users WHERE id = ?', [id]);
   if (!target) return res.status(404).json({ error: 'User not found' });
   if (target.role === 'admin') return res.status(400).json({ error: 'Cannot suspend an admin account' });
@@ -546,7 +712,8 @@ app.post('/api/admin/users/:id/reset-password', requireAdmin, async (req, res) =
 
 app.delete('/api/admin/users/:id', requireAdmin, async (req, res) => {
   const id = Number(req.params.id);
-  if (id === req.user.id) return res.status(400).json({ error: 'Cannot delete your own admin account' });
+  const actorId = req.actorUser?.id ?? req.user.id;
+  if (id === actorId) return res.status(400).json({ error: 'Cannot delete your own admin account' });
   const target = await queryGet('SELECT * FROM users WHERE id = ?', [id]);
   if (!target) return res.status(404).json({ error: 'User not found' });
   if (target.role === 'admin') return res.status(400).json({ error: 'Cannot delete an admin account' });
@@ -565,6 +732,13 @@ app.delete('/api/admin/users/:id', requireAdmin, async (req, res) => {
   }
 
   for (const tbl of [
+    'usage_events',
+    'usage_dimension_daily',
+    'usage_daily_user_stats',
+    'usage_sessions',
+    'classroom_course_settings',
+    'classroom_connections',
+    'timetable_day_overrides',
     'subject_files',
     'subject_folders',
     'assignments',
@@ -582,6 +756,9 @@ app.delete('/api/admin/users/:id', requireAdmin, async (req, res) => {
     await runSql(`DELETE FROM ${tbl} WHERE user_id = ?`, [id]);
   }
   await runSql('DELETE FROM users WHERE id = ?', [id]);
+  if (req.impersonating?.targetUser?.id === id) {
+    clearAdminViewCookie(res);
+  }
   invalidateUserAuthCache(id);
   invalidateUsersExistCache();
   res.json({ ok: true });
@@ -2714,6 +2891,20 @@ app.post('/api/sleep/toggle', async (req, res) => {
   const nowIso = now.toISOString();
   const todayLocal = toLocalDateStr(now);
 
+  if (event === 'sleep' || event === 'sleep_ping' || event === 'wake') {
+    recordServerAuthOrWebhookEvent({
+      userId,
+      eventType: 'webhook',
+      action: 'sleep_webhook_triggered',
+      route: '/api/sleep/webhook',
+      method: 'POST',
+      statusCode: 200,
+      ipAddress: getClientIp(req),
+      userAgent: req.headers['user-agent'] || '',
+      meta: { event, source },
+    });
+  }
+
   const openSession = await queryGet(
     "SELECT * FROM sleep_logs WHERE user_id = ? AND wake_at = '' ORDER BY id DESC LIMIT 1",
     [userId]
@@ -4404,10 +4595,16 @@ const server = app.listen(PORT, () => {
 
 function shutdown() {
   server.close(async () => {
+    try {
+      await flushUsageTracker();
+    } catch {}
     await closeDb();
     process.exit(0);
   });
   setTimeout(async () => {
+    try {
+      await flushUsageTracker();
+    } catch {}
     await closeDb();
     process.exit(0);
   }, 3000).unref();

@@ -35,11 +35,20 @@ export interface AdminUserRecord {
   last_login_at: string;
 }
 
+export interface ImpersonationState {
+  active: boolean;
+  readOnly: boolean;
+  startedAt: string;
+  targetUser: AuthUser;
+}
+
 export interface AuthStatus {
   authenticated: boolean;
   setupRequired: boolean;
   authDisabled: boolean;
   user: AuthUser | null;
+  actor?: AuthUser | null;
+  impersonating?: ImpersonationState | null;
   pendingApprovalsCount?: number;
 }
 
@@ -412,4 +421,295 @@ export interface CollegeResponse {
   week: WeekAttendanceResponse;
   logs: AttendanceLog[];
   dayOverrides?: TimetableDayOverride[];
+}
+
+export interface AnalyticsDailyPoint {
+  date: string;
+  dau?: number;
+  sessions: number;
+  activeSeconds: number;
+  pageViews: number;
+  apiRequests: number;
+  mutations: number;
+  errors: number;
+}
+
+export interface AnalyticsHeatmapCell {
+  dayOfWeek: number;
+  hour: number;
+  hits: number;
+  activeSeconds: number;
+}
+
+export interface AnalyticsPageStat {
+  page: string;
+  label: string;
+  views: number;
+  activeSeconds: number;
+  uniqueUsers?: number;
+  sharePct?: number;
+}
+
+export interface AnalyticsFeatureStat {
+  feature: string;
+  label: string;
+  category: string;
+  hits: number;
+  uniqueUsers?: number;
+  sharePct?: number;
+}
+
+export interface AnalyticsEndpointStat {
+  endpoint: string;
+  hits: number;
+  errors: number;
+  avgLatencyMs: number;
+}
+
+export interface AnalyticsCountItem {
+  name: string;
+  count: number;
+}
+
+export interface AnalyticsUserFootprint {
+  subjects: number;
+  attendanceLogs: number;
+  assignments: number;
+  filesCount: number;
+  storageBytes: number;
+  todos: number;
+  habits: number;
+  goals: number;
+  transactions: number;
+  exams: number;
+  sleepLogs: number;
+  classroomConnected: boolean;
+}
+
+export interface PlatformAnalyticsUserRow {
+  id: number;
+  username: string;
+  displayName: string;
+  role: UserRole;
+  status: UserStatus;
+  createdAt: string;
+  lastLoginAt: string;
+  onlineNow: boolean;
+  lastActiveAt: string;
+  activeSeconds: number;
+  lifetimeActiveSeconds: number;
+  sessionsCount: number;
+  avgSessionSeconds: number;
+  pageViews: number;
+  actionsCount: number;
+  apiRequests: number;
+  mutationsCount: number;
+  errorsCount: number;
+  activeDays: number;
+  currentStreak: number;
+  longestStreak: number;
+  topPage: string;
+  topFeature: string;
+  primaryDevice: string;
+  primaryBrowser: string;
+  engagementScore: number;
+  footprint: AnalyticsUserFootprint;
+}
+
+export interface PlatformAnalyticsResponse {
+  rangeDays: number;
+  startDate: string;
+  endDate: string;
+  generatedAt: string;
+  kpis: {
+    totalUsers: number;
+    approvedUsers: number;
+    onlineNow: number;
+    dauToday: number;
+    wau7d: number;
+    mau30d: number;
+    activeUsersInRange: number;
+    totalActiveSeconds: number;
+    avgActiveSecondsPerActiveUser: number;
+    totalSessions: number;
+    avgSessionDurationSeconds: number;
+    totalPageViews: number;
+    totalApiRequests: number;
+    totalMutations: number;
+    totalErrors: number;
+    errorRatePct: number;
+    avgApiLatencyMs: number;
+    totalStorageBytes: number;
+  };
+  dailyTrend: AnalyticsDailyPoint[];
+  hourlyHeatmap: AnalyticsHeatmapCell[];
+  topPages: AnalyticsPageStat[];
+  topFeatures: AnalyticsFeatureStat[];
+  topEndpoints: AnalyticsEndpointStat[];
+  deviceBreakdown: {
+    devices: AnalyticsCountItem[];
+    browsers: AnalyticsCountItem[];
+    oses: AnalyticsCountItem[];
+    pwaCount: number;
+    webCount: number;
+  };
+  users: PlatformAnalyticsUserRow[];
+}
+
+export interface UsageSessionRecord {
+  id: number;
+  sessionKey: string;
+  startedAt: string;
+  lastSeenAt: string;
+  endedAt: string;
+  activeSeconds: number;
+  idleSeconds: number;
+  pageViews: number;
+  actionsCount: number;
+  apiRequestsCount: number;
+  entryPage: string;
+  lastPage: string;
+  deviceType: string;
+  osName: string;
+  browserName: string;
+  isPwa: boolean;
+  viewport: string;
+  timezone: string;
+  ipAddress: string;
+}
+
+export interface UsageEventRecord {
+  id: number;
+  createdAt: string;
+  eventType: string;
+  page: string;
+  pageLabel: string;
+  action: string;
+  actionLabel: string;
+  route: string;
+  method: string;
+  statusCode: number | null;
+  latencyMs: number | null;
+  durationSeconds: number;
+  meta: Record<string, unknown>;
+}
+
+export interface UserDetailedAnalyticsResponse {
+  rangeDays: number;
+  startDate: string;
+  endDate: string;
+  generatedAt: string;
+  user: {
+    id: number;
+    username: string;
+    displayName: string;
+    role: UserRole;
+    status: UserStatus;
+    createdAt: string;
+    approvedAt: string;
+    lastLoginAt: string;
+    onlineNow: boolean;
+    lastActiveAt: string;
+  };
+  summary: {
+    activeSeconds: number;
+    idleSeconds: number;
+    lifetimeActiveSeconds: number;
+    lifetimeSessions: number;
+    lifetimePageViews: number;
+    lifetimeApiRequests: number;
+    sessionsCount: number;
+    avgSessionSeconds: number;
+    longestSessionSeconds: number;
+    pageViews: number;
+    actionsCount: number;
+    apiRequests: number;
+    mutationsCount: number;
+    errorsCount: number;
+    errorRatePct: number;
+    avgApiLatencyMs: number;
+    activeDaysInRange: number;
+    activeRatioPct: number;
+    currentStreak: number;
+    longestStreak: number;
+    engagementScore: number;
+    peakHour: number | null;
+    peakWeekday: number | null;
+    topPage: string;
+    topFeature: string;
+  };
+  dailyActivity: AnalyticsDailyPoint[];
+  hourlyHeatmap: AnalyticsHeatmapCell[];
+  pageBreakdown: AnalyticsPageStat[];
+  featureBreakdown: AnalyticsFeatureStat[];
+  endpointBreakdown: AnalyticsEndpointStat[];
+  deviceBreakdown: {
+    devices: AnalyticsCountItem[];
+    browsers: AnalyticsCountItem[];
+    oses: AnalyticsCountItem[];
+    viewports: AnalyticsCountItem[];
+    timezones: AnalyticsCountItem[];
+    pwaSessions: number;
+    webSessions: number;
+  };
+  workspaceFootprint: {
+    activeSemester: number;
+    totalSemesters: number;
+    completedSemesters: number;
+    cgpa: number | null;
+    currencySymbol: string;
+    subjectsCount: number;
+    timetableSlotsCount: number;
+    attendance: {
+      attended: number;
+      missed: number;
+      cancelled: number;
+      overallPct: number;
+    };
+    assignments: {
+      total: number;
+      pending: number;
+      inProgress: number;
+      submitted: number;
+      graded: number;
+    };
+    files: {
+      count: number;
+      totalBytes: number;
+      foldersCount: number;
+    };
+    todos: {
+      total: number;
+      completed: number;
+      pending: number;
+    };
+    habits: {
+      count: number;
+      totalLogs: number;
+    };
+    goals: {
+      total: number;
+      completed: number;
+    };
+    transactions: {
+      count: number;
+      totalExpense: number;
+      totalIncome: number;
+    };
+    exams: {
+      count: number;
+      gradedCount: number;
+    };
+    sleep: {
+      logsCount: number;
+      avgDurationMins: number;
+    };
+    classroom: {
+      connected: boolean;
+      email: string;
+      linkedCourses: number;
+    };
+  };
+  recentSessions: UsageSessionRecord[];
+  recentEvents: UsageEventRecord[];
 }

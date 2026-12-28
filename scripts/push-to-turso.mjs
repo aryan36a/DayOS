@@ -43,6 +43,13 @@ const tables = [
   'subject_folders',
   'subject_files',
   'subject_file_chunks',
+  'timetable_day_overrides',
+  'classroom_connections',
+  'classroom_course_settings',
+  'usage_sessions',
+  'usage_events',
+  'usage_daily_user_stats',
+  'usage_dimension_daily',
 ];
 
 await withTransaction(async (tx) => {

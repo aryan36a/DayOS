@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
-import { Save, Download, Upload, Shield, CheckCircle2, AlertCircle } from 'lucide-react';
+import { Save, Download, Upload, Shield, CheckCircle2, AlertCircle, EyeOff } from 'lucide-react';
 import { api, type UploadProgress } from '../lib/api';
 import { UploadProgressBar } from './UploadProgressBar';
-import type { AppSettings, AuthUser } from '../types';
+import type { AppSettings, AuthUser, ImpersonationState } from '../types';
 
 interface SettingsPageProps {
   settings: AppSettings;
   currentUser?: AuthUser | null;
+  impersonating?: ImpersonationState | null;
   onUpdated: () => void;
   onLoggedOutAll?: () => void;
   authDisabled: boolean;
@@ -15,6 +16,7 @@ interface SettingsPageProps {
 export function SettingsPage({
   settings,
   currentUser,
+  impersonating,
   onUpdated,
   onLoggedOutAll,
   authDisabled,
@@ -266,7 +268,22 @@ export function SettingsPage({
         </button>
       </form>
 
-      {!authDisabled && (
+      {!authDisabled && impersonating?.active && (
+        <div className="flex items-start gap-3 rounded-xl border border-amber-500/25 bg-amber-500/[0.06] p-4 text-xs text-zinc-300">
+          <EyeOff className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+          <div>
+            <p className="font-semibold text-amber-200">
+              Account &amp; Security controls hidden in Anonymous View
+            </p>
+            <p className="mt-0.5 text-zinc-400">
+              To reset @{currentUser?.username}&apos;s password or manage their sessions without
+              affecting your own session, use the Admin Console.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {!authDisabled && !impersonating?.active && (
         <form
           onSubmit={changePin}
           className="space-y-3.5 rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-5"

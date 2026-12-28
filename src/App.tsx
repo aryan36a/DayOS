@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './lib/api';
+import {
+  flushUsageTracker,
+  resetUsageSessionKey,
+  setUsageTrackingEnabled,
+  trackUsagePage,
+} from './lib/usageTracker';
 import { AuthGate } from './components/AuthGate';
 import { Layout } from './components/Layout';
 import { OverviewPage } from './components/OverviewPage';
@@ -17,6 +23,7 @@ import { SettingsPage } from './components/SettingsPage';
 import { AdminPage } from './components/AdminPage';
 import { TimetableUploadModal } from './components/TimetableUploadModal';
 import type {
+  AdminUserRecord,
   AppSettings,
   AuthStatus,
   BootstrapResponse,
@@ -33,6 +40,7 @@ export function App() {
   const lastActiveSemesterRef = useRef<number | null>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [refreshSignal, setRefreshSignal] = useState(0);
+  const [adminUsers, setAdminUsers] = useState<AdminUserRecord[]>([]);
 
   const applyWorkspace = useCallback((s: AppSettings, sems: SemestersResponse) => {
     const activeSem = sems.semesters.some((x) => x.id === s.activeSemester)
@@ -77,9 +85,29 @@ export function App() {
     applyWorkspace(s, sems);
   }, [applyWorkspace]);
 
+  const actorUser = auth?.actor ?? auth?.user ?? null;
+  const isAdminActor = actorUser?.role === 'admin';
+  const isImpersonating = Boolean(auth?.impersonating?.active);
+
   useEffect(() => {
     bootstrap();
   }, [bootstrap]);
+
+  useEffect(() => {
+    setUsageTrackingEnabled(Boolean(auth?.authenticated && !isImpersonating), page);
+  }, [auth?.authenticated, isImpersonating]);
+
+  useEffect(() => {
+    trackUsagePage(page);
+  }, [page]);
+
+  useEffect(() => {
+    if (!isAdminActor || !isImpersonating) return;
+    api
+      .get<AdminUserRecord[]>('/api/admin/users')
+      .then(setAdminUsers)
+      .catch(() => {});
+  }, [isAdminActor, isImpersonating, refreshSignal]);
 
   const refreshWorkspaceOnly = useCallback(() => {
     loadWorkspace();
@@ -93,7 +121,33 @@ export function App() {
     loadWorkspace();
   }, [checkAuth, loadWorkspace]);
 
+  async function handleImpersonateUser(targetUserId: number, readOnly = true) {
+    await flushUsageTracker();
+    setUsageTrackingEnabled(false, page);
+    await api.post('/api/admin/impersonate', { userId: targetUserId, readOnly });
+    lastActiveSemesterRef.current = null;
+    setSelectedSemesterId(null);
+    await bootstrap();
+    setPage('overview');
+  }
+
+  async function handleToggleImpersonateReadOnly(readOnly: boolean) {
+    await api.patch('/api/admin/impersonate', { readOnly });
+    await checkAuth();
+  }
+
+  async function handleExitImpersonation() {
+    await api.post('/api/admin/impersonate/stop');
+    lastActiveSemesterRef.current = null;
+    setSelectedSemesterId(null);
+    await bootstrap();
+    setPage('admin');
+  }
+
   async function handleLogout() {
+    await flushUsageTracker({ ended: true });
+    setUsageTrackingEnabled(false, 'overview');
+    resetUsageSessionKey();
     await api.post('/api/auth/logout');
     setAuth({ authenticated: false, setupRequired: false, authDisabled: false, user: null });
     setSettings(null);
@@ -138,6 +192,12 @@ export function App() {
         onNavigate={setPage}
         settings={settings}
         currentUser={auth.user}
+        actorUser={actorUser}
+        impersonating={auth.impersonating || null}
+        adminUsers={adminUsers}
+        onImpersonateUser={handleImpersonateUser}
+        onToggleImpersonateReadOnly={handleToggleImpersonateReadOnly}
+        onExitImpersonation={handleExitImpersonation}
         pendingApprovalsCount={auth.pendingApprovalsCount || 0}
         semesters={semestersData.semesters}
         selectedSemesterId={selectedSemesterId}
@@ -146,6 +206,7 @@ export function App() {
         onLogout={handleLogout}
         authDisabled={auth.authDisabled}
       >
+        <div key={auth.user?.id ?? 0}>
         {page === 'overview' && (
           <OverviewPage
             settings={settings}
@@ -249,19 +310,24 @@ export function App() {
           <SettingsPage
             settings={settings}
             currentUser={auth.user}
+            impersonating={auth.impersonating || null}
             onUpdated={bumpRefresh}
             onLoggedOutAll={handleLogout}
             authDisabled={auth.authDisabled}
           />
         )}
 
-        {page === 'admin' && auth.user?.role === 'admin' && (
+        {page === 'admin' && isAdminActor && (
           <AdminPage
-            currentUserId={auth.user.id}
+            currentUserId={actorUser?.id ?? auth.user?.id ?? 0}
+            impersonating={auth.impersonating || null}
+            onImpersonateUser={handleImpersonateUser}
+            onExitImpersonation={handleExitImpersonation}
             refreshSignal={refreshSignal}
             onDataChanged={bumpRefresh}
           />
         )}
+        </div>
       </Layout>
 
       <TimetableUploadModal
