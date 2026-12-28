@@ -25,7 +25,7 @@ Object.assign(process.env, {
 
 const db = await import('./db.mjs');
 const { decryptTokens } = await import('./classroom.mjs');
-const { createColabRouter, colabConfig, encryptColabTokens, decryptColabTokens } = await import(
+const { createColabRouter, colabConfig, encryptColabTokens, decryptColabTokens, decodeJupyterWsMessage } = await import(
   './colab.mjs'
 );
 
@@ -63,6 +63,7 @@ class MockWebSocket extends EventEmitter {
         this.emit('message', JSON.stringify(payload), false);
 
       queueMicrotask(() => {
+        if (wsMode === 'hang') return;
         emitMsg({
           channel: 'iopub',
           parent_header: parentHeader,
@@ -111,12 +112,17 @@ class MockWebSocket extends EventEmitter {
           header: { msg_type: 'stream', msg_id: crypto.randomUUID() },
           content: { name: 'stdout', text: 'Hello from Colab!\n' },
         });
-        emitMsg({
-          channel: 'iopub',
-          parent_header: parentHeader,
-          header: { msg_type: 'display_data', msg_id: crypto.randomUUID() },
-          content: { data: { 'image/png': 'iVBORw0KGgo=' }, metadata: {} },
-        });
+        // Also verify binary Jupyter frames are decoded on real Colab kernels.
+        this.emit(
+          'message',
+          encodeJupyterDefaultBinary({
+            channel: 'iopub',
+            parent_header: parentHeader,
+            header: { msg_type: 'display_data', msg_id: crypto.randomUUID() },
+            content: { data: { 'image/png': 'iVBORw0KGgo=' }, metadata: {} },
+          }),
+          true
+        );
         emitMsg({
           channel: 'shell',
           parent_header: parentHeader,
@@ -422,6 +428,51 @@ after(async () => {
   await fs.rm(scratch, { recursive: true, force: true });
 });
 
+function encodeJupyterDefaultBinary(msg) {
+  const jsonBuf = Buffer.from(JSON.stringify(msg), 'utf8');
+  const out = Buffer.alloc(8 + jsonBuf.length);
+  out.writeUInt32BE(1, 0);
+  out.writeUInt32BE(8, 4);
+  jsonBuf.copy(out, 8);
+  return out;
+}
+
+function encodeJupyterV1Binary(msg) {
+  const parts = [
+    Buffer.from(msg.channel, 'utf8'),
+    Buffer.from(JSON.stringify(msg.header), 'utf8'),
+    Buffer.from(JSON.stringify(msg.parent_header || {}), 'utf8'),
+    Buffer.from(JSON.stringify(msg.metadata || {}), 'utf8'),
+    Buffer.from(JSON.stringify(msg.content || {}), 'utf8'),
+  ];
+  const count = parts.length + 1;
+  const headerLen = 8 * (count + 1);
+  let cur = headerLen;
+  const offsets = [cur];
+  for (const p of parts) {
+    cur += p.length;
+    offsets.push(cur);
+  }
+  const out = Buffer.alloc(cur);
+  out.writeBigUInt64LE(BigInt(count), 0);
+  offsets.forEach((off, idx) => out.writeBigUInt64LE(BigInt(off), 8 * (idx + 1)));
+  parts.forEach((p, idx) => p.copy(out, offsets[idx]));
+  return out;
+}
+
+test('decodes text JSON, default binary, and v1 binary Jupyter WebSocket frames', () => {
+  const sample = {
+    channel: 'iopub',
+    header: { msg_id: 'm1', msg_type: 'stream' },
+    parent_header: { msg_id: 'p1' },
+    metadata: {},
+    content: { name: 'stdout', text: 'ok\n' },
+  };
+  assert.deepEqual(decodeJupyterWsMessage(Buffer.from(JSON.stringify(sample)), true), sample);
+  assert.deepEqual(decodeJupyterWsMessage(encodeJupyterDefaultBinary(sample), true), sample);
+  assert.deepEqual(decodeJupyterWsMessage(encodeJupyterV1Binary(sample), true), sample);
+});
+
 test('migrates existing schema v8 databases cleanly when initSchema runs', async () => {
   await db.runSql('DROP TABLE IF EXISTS colab_oauth_states');
   await db.runSql('DROP TABLE IF EXISTS colab_connections');
@@ -532,6 +583,25 @@ test('executes code over Jupyter WebSocket proxy, handles drive.mount auth and s
   const rstRes = await req('/runtimes/rt-cpu-1/restart', 'POST', {}, 1);
   assert.equal(rstRes.status, 200);
   assert.equal(kernelRestarted, true);
+
+  // Verify stalled execution cleared by /restart does not leave 409 lock behind.
+  wsMode = 'hang';
+  const stalledAbort = new AbortController();
+  const stalledPromise = fetch(`${base}/runtimes/rt-cpu-1/execute`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:5173', 'x-test-user': '1' },
+    body: JSON.stringify({ code: 'while True: pass' }),
+    signal: stalledAbort.signal,
+  }).catch(() => null);
+  await new Promise((r) => setTimeout(r, 25));
+  const restartUnlocks = await req('/runtimes/rt-cpu-1/restart', 'POST', {}, 1);
+  assert.equal(restartUnlocks.status, 200);
+  stalledAbort.abort();
+  await stalledPromise;
+  wsMode = 'normal';
+  const afterRestartExec = await req('/runtimes/rt-cpu-1/execute', 'POST', { code: 'print("recovered")' }, 1);
+  assert.equal(afterRestartExec.status, 200);
+  assert.match(await afterRestartExec.text(), /"type":"done","status":"ok"/);
 });
 
 test('supports runtime file push (user-scoped) and Google Drive .ipynb read/write', async () => {

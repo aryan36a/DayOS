@@ -919,8 +919,7 @@ export function NotebookWorkspace({
                   <button
                     type="button"
                     onClick={interruptKernel}
-                    disabled={!kernelBusyCellId}
-                    className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200 hover:bg-amber-500/20 disabled:opacity-40"
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200 hover:bg-amber-500/20"
                   >
                     <Square className="h-3 w-3" />
                     Interrupt

@@ -150,10 +150,72 @@ function validateProxyUrl(rawUrl) {
   return url.href.endsWith('/') ? url.href : `${url.href}/`;
 }
 
-function toWebSocketUrl(baseHttpsUrl, pathSuffix) {
+function toWebSocketUrl(baseHttpsUrl, pathSuffix, queryParams = {}) {
   const url = new URL(pathSuffix.replace(/^\/+/, ''), baseHttpsUrl);
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  for (const [k, v] of Object.entries(queryParams)) {
+    if (v !== undefined && v !== '') url.searchParams.set(k, String(v));
+  }
   return url.href;
+}
+
+export function decodeJupyterWsMessage(raw, isBinary = false) {
+  if (!isBinary && typeof raw === 'string') {
+    return JSON.parse(raw);
+  }
+  const buf = Buffer.isBuffer(raw)
+    ? raw
+    : raw instanceof ArrayBuffer
+    ? Buffer.from(raw)
+    : ArrayBuffer.isView(raw)
+    ? Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength)
+    : Buffer.from(String(raw ?? ''), 'utf8');
+
+  if (buf.length === 0) return null;
+
+  // 1. Plain UTF-8 JSON (text frame or binary-wrapped JSON)
+  const firstNonSpace = buf.find((b) => b !== 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d);
+  if (firstNonSpace === 0x7b /* '{' */) {
+    return JSON.parse(buf.toString('utf8'));
+  }
+
+  // 2. Jupyter Default Binary Wire Format: [uint32be nbufs][uint32be off0..][json][buffers...]
+  if (buf.length >= 8) {
+    const nbufs = buf.readUInt32BE(0);
+    if (nbufs >= 1 && nbufs <= 64 && buf.length >= 4 * (nbufs + 1)) {
+      const off0 = buf.readUInt32BE(4);
+      const off1 = nbufs > 1 ? buf.readUInt32BE(8) : buf.length;
+      if (off0 === 4 * (nbufs + 1) && off1 >= off0 && off1 <= buf.length) {
+        return JSON.parse(buf.subarray(off0, off1).toString('utf8'));
+      }
+    }
+  }
+
+  // 3. Jupyter v1.kernel.websocket.jupyter.org Binary Wire Format:
+  // [uint64le nOffsets][uint64le off0..][channel][header][parent_header][metadata][content]
+  if (buf.length >= 48) {
+    const count = Number(buf.readBigUInt64LE(0));
+    if (count >= 6 && count <= 64 && buf.length >= 8 * (count + 1)) {
+      const offsets = [];
+      for (let i = 0; i < count; i++) {
+        offsets.push(Number(buf.readBigUInt64LE(8 * (i + 1))));
+      }
+      const expectedFirst = 8 * (count + 1);
+      const valid =
+        offsets[0] === expectedFirst &&
+        offsets.every((o, idx) => o <= buf.length && (idx === 0 || o >= offsets[idx - 1]));
+      if (valid) {
+        const channel = buf.subarray(offsets[0], offsets[1]).toString('utf8');
+        const header = JSON.parse(buf.subarray(offsets[1], offsets[2]).toString('utf8'));
+        const parent_header = JSON.parse(buf.subarray(offsets[2], offsets[3]).toString('utf8'));
+        const metadata = JSON.parse(buf.subarray(offsets[3], offsets[4]).toString('utf8'));
+        const content = JSON.parse(buf.subarray(offsets[4], offsets[5]).toString('utf8'));
+        return { channel, header, parent_header, metadata, content };
+      }
+    }
+  }
+
+  throw new Error('Unrecognized Jupyter WebSocket frame');
 }
 
 function formatOperationError(error, accelerator = '') {
@@ -639,9 +701,11 @@ export function createColabRouter({
 
     for (let attempt = 0; attempt < 2; attempt++) {
       const entry = await ensureRuntimeConnection(userId, id, { forceRefresh: attempt === 1 });
+      const clientSessionId = entry.clientSessionId || crypto.randomUUID();
       const wsUrl = toWebSocketUrl(
         entry.connectionInfo.url,
-        `api/kernels/${encodeURIComponent(kernelId)}/channels`
+        `api/kernels/${encodeURIComponent(kernelId)}/channels`,
+        { session_id: clientSessionId }
       );
       const wsOptions = {
         headers: {
@@ -650,7 +714,6 @@ export function createColabRouter({
         },
       };
       const ws = wsFactory ? wsFactory(wsUrl, wsOptions) : new WebSocket(wsUrl, wsOptions);
-      const clientSessionId = entry.clientSessionId || crypto.randomUUID();
 
       try {
         await new Promise((resolve, reject) => {
@@ -691,13 +754,13 @@ export function createColabRouter({
         runtimeCache.set(cacheKey, entry);
 
         ws.on('message', (raw, isBinary) => {
-          if (isBinary) return;
           let msg;
           try {
-            msg = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8'));
+            msg = decodeJupyterWsMessage(raw, isBinary);
           } catch {
             return;
           }
+          if (!msg || typeof msg !== 'object') return;
 
           // Reply immediately if notebook code triggers Drive/ephemeral Colab auth request.
           if (
@@ -743,7 +806,13 @@ export function createColabRouter({
 
           const parentId = msg?.parent_header?.msg_id;
           const active = activeExecutions.get(cacheKey);
-          if (active && parentId && parentId === active.msgId) {
+          if (!active) return;
+          if (
+            (parentId && parentId === active.msgId) ||
+            (!parentId &&
+              msg?.channel === 'iopub' &&
+              msg?.header?.msg_type === 'status')
+          ) {
             active.onMessage(msg);
           }
         });
@@ -1075,8 +1144,10 @@ export function createColabRouter({
     res.flushHeaders?.();
 
     const sendEvent = (payload) => {
-      if (res.writableEnded) return;
-      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      if (res.writableEnded || res.destroyed) return;
+      try {
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      } catch {}
     };
 
     let finished = false;
@@ -1085,11 +1156,13 @@ export function createColabRouter({
     let replyStatus = 'ok';
     let executionCount = null;
     let keepaliveTimer = null;
+    let postReplyIdleTimer = null;
 
     const cleanup = () => {
       if (finished) return;
       finished = true;
       if (keepaliveTimer) clearInterval(keepaliveTimer);
+      if (postReplyIdleTimer) clearTimeout(postReplyIdleTimer);
       if (activeExecutions.get(cacheKey)?.msgId === msgId) {
         activeExecutions.delete(cacheKey);
       }
@@ -1099,13 +1172,16 @@ export function createColabRouter({
 
     const finishSuccess = () => {
       if (finished) return;
-      sendEvent({ type: 'done', status: replyStatus, executionCount });
       cleanup();
-      if (!res.writableEnded) res.end();
+      sendEvent({ type: 'done', status: replyStatus, executionCount });
+      try {
+        if (!res.writableEnded && !res.destroyed) res.end();
+      } catch {}
     };
 
     const finishError = (err) => {
       if (finished) return;
+      cleanup();
       sendEvent({
         type: 'error',
         ename: 'ColabConnectionError',
@@ -1113,8 +1189,9 @@ export function createColabRouter({
         traceback: [],
       });
       sendEvent({ type: 'done', status: 'error', executionCount });
-      cleanup();
-      if (!res.writableEnded) res.end();
+      try {
+        if (!res.writableEnded && !res.destroyed) res.end();
+      } catch {}
     };
 
     activeExecutions.set(cacheKey, {
@@ -1161,7 +1238,7 @@ export function createColabRouter({
           } else if (msgType === 'status') {
             const state = String(content.execution_state || '');
             sendEvent({ type: 'status', state });
-            if (state === 'idle') {
+            if (state === 'idle' && (msg?.parent_header?.msg_id === msgId || gotReply)) {
               gotIdle = true;
               if (gotReply) finishSuccess();
             }
@@ -1170,7 +1247,12 @@ export function createColabRouter({
           gotReply = true;
           replyStatus = String(content.status || 'ok');
           executionCount = content.execution_count ?? executionCount;
-          if (gotIdle) finishSuccess();
+          if (gotIdle) {
+            finishSuccess();
+          } else if (!postReplyIdleTimer) {
+            // Fallback in case IOPub idle broadcast is dropped by proxy/ZMQ.
+            postReplyIdleTimer = setTimeout(() => finishSuccess(), 1500);
+          }
         } else if (channel === 'stdin' && msgType === 'input_request') {
           const entry = runtimeCache.get(cacheKey);
           if (entry) {
@@ -1185,9 +1267,8 @@ export function createColabRouter({
       },
     });
 
-    res.on('close', () => {
-      cleanup();
-    });
+    req.on('aborted', cleanup);
+    res.on('close', cleanup);
 
     keepaliveTimer = setInterval(() => {
       if (!res.writableEnded) {
@@ -1275,16 +1356,17 @@ export function createColabRouter({
   router.post('/runtimes/:runtimeId/restart', async (req, res) => {
     const id = checkedRuntimeId(req.params.runtimeId);
     const cacheKey = `${req.user.id}:${id}`;
+    const active = activeExecutions.get(cacheKey);
+    activeExecutions.delete(cacheKey);
+    if (active) {
+      active.onError(new ColabError('Kernel was restarted.', 409));
+    }
+    closeCachedSocket(cacheKey);
     const { kernelId } = await ensureKernelSession(
       req.user.id,
       id,
       String(req.body?.sessionPath || 'dayos.ipynb')
     );
-    closeCachedSocket(cacheKey);
-    const active = activeExecutions.get(cacheKey);
-    if (active) {
-      active.onError(new ColabError('Kernel was restarted.', 409));
-    }
     await jupyterFetch(
       req.user.id,
       id,
