@@ -3,8 +3,11 @@ import {
   AlertCircle,
   BookOpen,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
   FileCode,
+  Folder,
   FolderUp,
   HardDrive,
   Loader2,
@@ -162,9 +165,11 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
   const [activeRuntime, setActiveRuntime] = useState<ColabRuntime | null>(null);
   const [colabStatus, setColabStatus] = useState<ColabStatus | null>(null);
   const [runtimeFiles, setRuntimeFiles] = useState<ColabRuntimeFile[]>([]);
+  const [runtimeFilesDir, setRuntimeFilesDir] = useState('content');
   const [loadingRuntimeFiles, setLoadingRuntimeFiles] = useState(false);
   const [pushResourceId, setPushResourceId] = useState('');
   const [pushingFile, setPushingFile] = useState(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [sideMsg, setSideMsg] = useState('');
   const [sideErr, setSideErr] = useState('');
 
@@ -253,22 +258,50 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
     loadDriveNotebooks();
   }, [loadDriveNotebooks]);
 
-  const loadRuntimeFiles = useCallback(async () => {
-    if (!activeRuntime?.id) {
-      setRuntimeFiles([]);
-      return;
-    }
-    setLoadingRuntimeFiles(true);
-    try {
-      const res = await api.get<{ items: ColabRuntimeFile[] }>(
-        `${COLAB_API}/runtimes/${encodeURIComponent(activeRuntime.id)}/files`
+  const loadRuntimeFiles = useCallback(
+    async (dirOverride?: string) => {
+      if (!activeRuntime?.id) {
+        setRuntimeFiles([]);
+        return;
+      }
+      const targetDir = (dirOverride !== undefined ? dirOverride : runtimeFilesDir).replace(
+        /^\/+|\/+$/g,
+        ''
       );
-      setRuntimeFiles(res.items);
-    } catch {
-      setRuntimeFiles([]);
-    } finally {
-      setLoadingRuntimeFiles(false);
-    }
+      setLoadingRuntimeFiles(true);
+      try {
+        const qs = targetDir ? `?path=${encodeURIComponent(targetDir)}` : '';
+        const res = await api.get<{ path: string; items: ColabRuntimeFile[] }>(
+          `${COLAB_API}/runtimes/${encodeURIComponent(activeRuntime.id)}/files${qs}`
+        );
+        setRuntimeFiles(res.items);
+        if (dirOverride !== undefined) {
+          setRuntimeFilesDir(res.path ?? targetDir);
+        }
+      } catch {
+        // Fallback to container root if /content is unavailable on a custom runtime.
+        if (targetDir === 'content') {
+          try {
+            const rootRes = await api.get<{ path: string; items: ColabRuntimeFile[] }>(
+              `${COLAB_API}/runtimes/${encodeURIComponent(activeRuntime.id)}/files`
+            );
+            setRuntimeFiles(rootRes.items);
+            setRuntimeFilesDir('');
+          } catch {
+            setRuntimeFiles([]);
+          }
+        } else {
+          setRuntimeFiles([]);
+        }
+      } finally {
+        setLoadingRuntimeFiles(false);
+      }
+    },
+    [activeRuntime?.id, runtimeFilesDir]
+  );
+
+  useEffect(() => {
+    setRuntimeFilesDir('content');
   }, [activeRuntime?.id]);
 
   useEffect(() => {
@@ -450,14 +483,23 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
 
   async function pushFileToRuntime() {
     if (!activeRuntime?.id || !pushResourceId) return;
+    const chosen = pushableResources.find((f) => String(f.id) === pushResourceId);
+    const safeBase = chosen
+      ? chosen.original_name.replace(/[^a-zA-Z0-9._-]/g, '_')
+      : '';
+    const targetName =
+      safeBase && runtimeFilesDir ? `${runtimeFilesDir}/${safeBase}` : undefined;
     setPushingFile(true);
     setSideErr('');
     try {
       const res = await api.post<{ path: string; sizeBytes: number }>(
         `${COLAB_API}/runtimes/${encodeURIComponent(activeRuntime.id)}/files/push-resource`,
-        { fileId: Number(pushResourceId) }
+        {
+          fileId: Number(pushResourceId),
+          ...(targetName ? { targetName } : {}),
+        }
       );
-      setSideMsg(`Pushed "${res.path}" (${formatBytes(res.sizeBytes)}) into Colab runtime.`);
+      setSideMsg(`Pushed "/${res.path}" (${formatBytes(res.sizeBytes)}) into Colab runtime.`);
       await loadRuntimeFiles();
     } catch (e) {
       setSideErr(e instanceof Error ? e.message : 'Failed to push file to Colab runtime.');
@@ -479,7 +521,7 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center">
           <input
             ref={uploadInputRef}
             type="file"
@@ -490,7 +532,7 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
           <button
             type="button"
             onClick={addScratchTab}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#111115] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-white/25"
+            className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#111115] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-white/25 sm:min-h-0"
           >
             <Plus className="h-3.5 w-3.5" />
             New Tab
@@ -498,7 +540,7 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
           <button
             type="button"
             onClick={() => uploadInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#111115] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-white/25"
+            className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#111115] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-white/25 sm:min-h-0"
           >
             <Upload className="h-3.5 w-3.5" />
             Load .ipynb
@@ -507,7 +549,7 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
             <button
               type="button"
               onClick={() => setSaveModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/20"
+              className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/20 sm:min-h-0"
             >
               <FolderUp className="h-3.5 w-3.5" />
               Save to Subject
@@ -517,7 +559,9 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
             href={activeTab.driveNotebook?.colabUrl || 'https://colab.research.google.com/'}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/20"
+            className={`inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/20 sm:min-h-0 ${
+              activeTab.dayosFile ? 'col-span-2 sm:col-span-1' : ''
+            }`}
           >
             <ExternalLink className="h-3.5 w-3.5" />
             Open Colab Web
@@ -567,8 +611,35 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
       )}
 
       <div className="grid gap-4 lg:grid-cols-[290px_1fr]">
+        {/* Mobile/Tablet Collapsible Sidebar Toggle */}
+        <button
+          type="button"
+          onClick={() => setMobileSidebarOpen((v) => !v)}
+          className="order-2 flex min-h-[42px] w-full items-center justify-between gap-2 rounded-xl border border-white/[0.1] bg-[#0b0b0e] px-3.5 py-2.5 text-left text-xs font-medium text-zinc-200 transition hover:border-white/20 lg:hidden"
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <BookOpen className="h-4 w-4 shrink-0 text-amber-300" />
+            <span className="truncate">
+              Notebooks, Drive &amp; VM Files
+            </span>
+            <span className="shrink-0 rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
+              {dayosNotebooks.length + driveNotebooks.length} nb
+              {activeRuntime ? ` · /${runtimeFilesDir || ''}` : ''}
+            </span>
+          </span>
+          {mobileSidebarOpen ? (
+            <ChevronUp className="h-4 w-4 shrink-0 text-zinc-400" />
+          ) : (
+            <ChevronDown className="h-4 w-4 shrink-0 text-zinc-400" />
+          )}
+        </button>
+
         {/* Left Sidebar: Notebooks & Runtime Files */}
-        <aside className="space-y-3">
+        <aside
+          className={`${
+            mobileSidebarOpen ? 'block' : 'hidden'
+          } order-3 space-y-3 lg:order-1 lg:block`}
+        >
           {/* Active Notebook Title */}
           <div className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-3.5 space-y-2">
             <label htmlFor="colab-nb-title" className="block font-mono text-[10px] uppercase tracking-wider text-zinc-500">
@@ -611,9 +682,9 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
                 type="button"
                 onClick={loadSemesterData}
                 title="Refresh DayOS notebooks"
-                className="text-zinc-500 hover:text-zinc-200"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100 lg:h-6 lg:w-6"
               >
-                <RefreshCw className="h-3 w-3" />
+                <RefreshCw className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
               </button>
             </div>
             {dayosNotebooks.length === 0 ? (
@@ -665,9 +736,9 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
                   type="button"
                   onClick={loadDriveNotebooks}
                   disabled={loadingDrive}
-                  className="text-zinc-500 hover:text-zinc-200"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-md text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100 lg:h-6 lg:w-6"
                 >
-                  <RefreshCw className={`h-3 w-3 ${loadingDrive ? 'animate-spin' : ''}`} />
+                  <RefreshCw className={`h-3.5 w-3.5 lg:h-3 lg:w-3 ${loadingDrive ? 'animate-spin' : ''}`} />
                 </button>
               </div>
               {driveNotebooks.length === 0 ? (
@@ -709,16 +780,34 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
           {/* Runtime Files & Push DayOS Dataset */}
           {activeRuntime && (
             <div className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <h2 className="text-xs font-semibold text-zinc-200">Runtime VM Files</h2>
-                <button
-                  type="button"
-                  onClick={loadRuntimeFiles}
-                  disabled={loadingRuntimeFiles}
-                  className="text-zinc-500 hover:text-zinc-200"
-                >
-                  <RefreshCw className={`h-3 w-3 ${loadingRuntimeFiles ? 'animate-spin' : ''}`} />
-                </button>
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h2 className="text-xs font-semibold text-zinc-200">Runtime VM Files</h2>
+                  <p className="truncate font-mono text-[10px] text-zinc-500">
+                    /{runtimeFilesDir}
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  {runtimeFilesDir !== 'content' && (
+                    <button
+                      type="button"
+                      onClick={() => void loadRuntimeFiles('content')}
+                      title="Go to /content"
+                      className="rounded-md border border-white/[0.08] bg-[#111115] px-1.5 py-1 font-mono text-[10px] text-zinc-400 hover:border-white/20 hover:text-zinc-200"
+                    >
+                      /content
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void loadRuntimeFiles()}
+                    disabled={loadingRuntimeFiles}
+                    title="Refresh runtime files"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-md text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100 lg:h-6 lg:w-6"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 lg:h-3 lg:w-3 ${loadingRuntimeFiles ? 'animate-spin' : ''}`} />
+                  </button>
+                </div>
               </div>
               {pushableResources.length > 0 && (
                 <div className="flex gap-1.5">
@@ -726,7 +815,7 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
                     aria-label="Push DayOS resource to runtime"
                     value={pushResourceId}
                     onChange={(e) => setPushResourceId(e.target.value)}
-                    className="min-w-0 flex-1 rounded-lg border border-white/[0.09] bg-[#111115] px-2 py-1 text-[11px] text-zinc-200"
+                    className="min-h-[36px] min-w-0 flex-1 rounded-lg border border-white/[0.09] bg-[#111115] px-2 py-1 text-[11px] text-zinc-200 lg:min-h-0"
                   >
                     <option value="">Push DayOS file...</option>
                     {pushableResources.map((f) => (
@@ -739,25 +828,59 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
                     type="button"
                     disabled={!pushResourceId || pushingFile}
                     onClick={pushFileToRuntime}
-                    title="Upload file into runtime working directory"
-                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/[0.1] bg-[#141419] px-2 py-1 text-[11px] text-zinc-200 hover:border-white/25 disabled:opacity-40"
+                    title={`Upload file into /${runtimeFilesDir}`}
+                    className="inline-flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center gap-1 rounded-lg border border-white/[0.1] bg-[#141419] px-2.5 py-1 text-[11px] text-zinc-200 hover:border-white/25 disabled:opacity-40 lg:min-h-0 lg:min-w-0 lg:px-2"
                   >
-                    {pushingFile ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
+                    {pushingFile ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
                   </button>
                 </div>
               )}
-              <div className="max-h-40 space-y-1 overflow-y-auto font-mono text-[10px] text-zinc-400">
+              <div
+                data-no-swipe="true"
+                className="max-h-52 space-y-0.5 overflow-y-auto font-mono text-[11px] text-zinc-300 lg:max-h-44 lg:text-[10px]"
+              >
+                {runtimeFilesDir && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const parts = runtimeFilesDir.split('/').filter(Boolean);
+                      parts.pop();
+                      void loadRuntimeFiles(parts.join('/'));
+                    }}
+                    className="flex min-h-[34px] w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100 lg:min-h-[26px]"
+                  >
+                    <Folder className="h-3 w-3 shrink-0 text-amber-300/80" />
+                    <span>..</span>
+                  </button>
+                )}
                 {runtimeFiles.length === 0 ? (
-                  <p className="text-zinc-500">Empty workspace directory.</p>
+                  <p className="px-2 py-2 text-zinc-500">Empty directory.</p>
                 ) : (
-                  runtimeFiles.map((rf) => (
-                    <div key={rf.path} className="flex items-center justify-between gap-2 truncate">
-                      <span className="truncate">
-                        {rf.type === 'directory' ? `/${rf.name}` : rf.name}
-                      </span>
-                      {rf.size !== null && <span className="text-zinc-600">{formatBytes(rf.size)}</span>}
-                    </div>
-                  ))
+                  runtimeFiles.map((rf) =>
+                    rf.type === 'directory' ? (
+                      <button
+                        key={rf.path}
+                        type="button"
+                        onClick={() => void loadRuntimeFiles(rf.path)}
+                        className="flex min-h-[34px] w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-zinc-300 hover:bg-white/[0.06] hover:text-zinc-100 lg:min-h-[26px]"
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5 truncate">
+                          <Folder className="h-3 w-3 shrink-0 text-sky-300/80" />
+                          <span className="truncate">{rf.name}/</span>
+                        </span>
+                      </button>
+                    ) : (
+                      <div
+                        key={rf.path}
+                        className="flex min-h-[30px] items-center justify-between gap-2 rounded-md px-2 py-1 text-zinc-300 lg:min-h-[22px]"
+                      >
+                        <span className="truncate">{rf.name}</span>
+                        {rf.size !== null && (
+                          <span className="shrink-0 text-zinc-500">{formatBytes(rf.size)}</span>
+                        )}
+                      </div>
+                    )
+                  )
                 )}
               </div>
             </div>
@@ -765,16 +888,19 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
         </aside>
 
         {/* Main Interactive Notebook Canvas */}
-        <div className="min-w-0 space-y-3">
+        <div className="order-1 min-w-0 space-y-3 lg:order-2">
           {/* Open Notebook Tabs Strip */}
-          <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-1.5">
+          <div
+            data-no-swipe="true"
+            className="no-scrollbar flex items-center gap-1.5 overflow-x-auto rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-1.5"
+          >
             {tabs.map((tab) => {
               const active = tab.tabId === activeTab.tabId;
               const badge = tab.dayosFile ? 'DayOS' : tab.driveNotebook ? 'Drive' : 'Scratch';
               return (
                 <div
                   key={tab.tabId}
-                  className={`group flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition ${
+                  className={`group flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border pl-2.5 pr-1 py-1 text-xs transition lg:min-h-0 lg:gap-1.5 lg:pr-2 lg:py-1.5 ${
                     active
                       ? 'border-sky-400/40 bg-sky-500/15 text-zinc-100'
                       : 'border-white/[0.06] bg-[#111115] text-zinc-400 hover:border-white/20 hover:text-zinc-200'
@@ -783,7 +909,7 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
                   <button
                     type="button"
                     onClick={() => setActiveTabId(tab.tabId)}
-                    className="flex max-w-[180px] items-center gap-1.5 truncate text-left"
+                    className="flex max-w-[165px] items-center gap-1.5 truncate text-left sm:max-w-[180px]"
                   >
                     <FileCode className="h-3.5 w-3.5 shrink-0 text-amber-300" />
                     <span className="truncate font-medium">{tab.title}</span>
@@ -798,9 +924,9 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
                     type="button"
                     onClick={() => closeTab(tab.tabId)}
                     aria-label={`Close ${tab.title}`}
-                    className="rounded p-0.5 text-zinc-500 hover:bg-white/[0.08] hover:text-zinc-200"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-500 hover:bg-white/[0.08] hover:text-zinc-200 lg:h-5 lg:w-5"
                   >
-                    <X className="h-3 w-3" />
+                    <X className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
                   </button>
                 </div>
               );
@@ -809,9 +935,9 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
               type="button"
               onClick={addScratchTab}
               title="Open new notebook tab"
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-dashed border-white/[0.12] px-2.5 py-1.5 text-[11px] text-zinc-400 hover:border-white/25 hover:text-zinc-200"
+              className="inline-flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center gap-1 rounded-lg border border-dashed border-white/[0.12] px-2.5 py-1.5 text-[11px] text-zinc-400 hover:border-white/25 hover:text-zinc-200 lg:min-h-0 lg:min-w-0"
             >
-              <Plus className="h-3 w-3" />
+              <Plus className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
             </button>
           </div>
 

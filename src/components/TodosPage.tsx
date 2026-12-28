@@ -289,25 +289,25 @@ export function TodosPage({ semesterId, refreshSignal, onDataChanged }: TodosPag
         {/* Quick Add Form */}
         <form
           onSubmit={addTodo}
-          className="grid gap-2 rounded-lg border border-white/[0.07] bg-[#111115] p-3 md:grid-cols-12"
+          className="grid gap-2 rounded-lg border border-white/[0.07] bg-[#111115] p-3 sm:grid-cols-2 lg:grid-cols-12"
         >
           <input
             type="text"
             value={quickTitle}
             onChange={(e) => setQuickTitle(e.target.value)}
             placeholder="Add task, assignment, or exam prep..."
-            className="rounded-lg border border-white/[0.08] bg-[#0b0b0e] px-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-600 outline-none focus:border-white/25 md:col-span-5"
+            className="min-h-[38px] rounded-lg border border-white/[0.08] bg-[#0b0b0e] px-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-600 outline-none focus:border-white/25 sm:col-span-2 lg:col-span-4 lg:min-h-0"
           />
           <input
             type="date"
             value={quickDue}
             onChange={(e) => setQuickDue(e.target.value)}
-            className="rounded-lg border border-white/[0.08] bg-[#0b0b0e] px-2.5 py-1.5 font-mono text-xs text-zinc-300 md:col-span-2"
+            className="min-h-[38px] rounded-lg border border-white/[0.08] bg-[#0b0b0e] px-2.5 py-1.5 font-mono text-xs text-zinc-300 lg:col-span-2 lg:min-h-0"
           />
           <select
             value={quickPriority}
             onChange={(e) => setQuickPriority(e.target.value as TodoItem['priority'])}
-            className="rounded-lg border border-white/[0.08] bg-[#0b0b0e] px-2 py-1.5 text-xs text-zinc-300 md:col-span-1"
+            className="min-h-[38px] min-w-[100px] rounded-lg border border-white/[0.08] bg-[#0b0b0e] px-2.5 py-1.5 text-xs text-zinc-300 lg:col-span-2 lg:min-h-0 lg:min-w-0"
           >
             {PRIORITIES.map((p) => (
               <option key={p.value} value={p.value}>
@@ -318,7 +318,7 @@ export function TodosPage({ semesterId, refreshSignal, onDataChanged }: TodosPag
           <select
             value={quickCategory}
             onChange={(e) => setQuickCategory(e.target.value)}
-            className="rounded-lg border border-white/[0.08] bg-[#0b0b0e] px-2 py-1.5 text-xs text-zinc-300 md:col-span-2"
+            className="min-h-[38px] rounded-lg border border-white/[0.08] bg-[#0b0b0e] px-2.5 py-1.5 text-xs text-zinc-300 lg:col-span-2 lg:min-h-0"
           >
             {CATEGORIES.map((c) => (
               <option key={c} value={c}>
@@ -328,19 +328,19 @@ export function TodosPage({ semesterId, refreshSignal, onDataChanged }: TodosPag
           </select>
           <button
             type="submit"
-            className="inline-flex items-center justify-center gap-1 rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-white md:col-span-2"
+            className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-white sm:col-span-2 lg:col-span-2 lg:min-h-0"
           >
             <Plus className="h-3.5 w-3.5" />
             Add Task
           </button>
 
           {subjects.length > 0 && (
-            <div className="flex items-center gap-2 md:col-span-12">
-              <span className="text-[11px] text-zinc-500">Subject:</span>
+            <div className="flex items-center gap-2 sm:col-span-2 lg:col-span-12">
+              <span className="shrink-0 text-[11px] text-zinc-500">Subject:</span>
               <select
                 value={quickSubjectId}
                 onChange={(e) => setQuickSubjectId(e.target.value)}
-                className="rounded-md border border-white/[0.07] bg-[#0b0b0e] px-2 py-1 text-[11px] text-zinc-300"
+                className="min-h-[34px] min-w-0 flex-1 rounded-md border border-white/[0.07] bg-[#0b0b0e] px-2 py-1 text-[11px] text-zinc-300 sm:flex-none lg:min-h-0"
               >
                 <option value="">None</option>
                 {subjects.map((s) => (
@@ -355,8 +355,11 @@ export function TodosPage({ semesterId, refreshSignal, onDataChanged }: TodosPag
         </form>
 
         {/* Filter Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap gap-1">
+        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+          <div
+            data-no-swipe="true"
+            className="no-scrollbar flex items-center gap-1 overflow-x-auto sm:flex-wrap"
+          >
             {(
               [
                 { key: 'open', label: `Open (${counts.open})` },
@@ -369,7 +372,7 @@ export function TodosPage({ semesterId, refreshSignal, onDataChanged }: TodosPag
               <button
                 key={f.key}
                 onClick={() => setFilter(f.key)}
-                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                className={`min-h-[34px] shrink-0 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition lg:min-h-0 ${
                   filter === f.key
                     ? 'bg-zinc-100 text-zinc-950'
                     : 'text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-200'
@@ -383,7 +386,7 @@ export function TodosPage({ semesterId, refreshSignal, onDataChanged }: TodosPag
           <select
             value={catFilter}
             onChange={(e) => setCatFilter(e.target.value)}
-            className="rounded-lg border border-white/[0.08] bg-[#111115] px-2.5 py-1 text-xs text-zinc-300"
+            className="min-h-[36px] w-full rounded-lg border border-white/[0.08] bg-[#111115] px-2.5 py-1 text-xs text-zinc-300 sm:w-auto lg:min-h-0"
           >
             <option value="All">All Categories</option>
             {CATEGORIES.map((c) => (

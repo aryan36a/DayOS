@@ -108,7 +108,7 @@ function DailyActivityChart({
   const hovered = hoverIdx !== null ? points[hoverIdx] : null;
 
   return (
-    <div className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4 sm:p-5">
+    <div className="min-w-0 rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4 sm:p-5">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-xs font-semibold text-zinc-100">Daily Activity Trend</h3>
@@ -116,7 +116,7 @@ function DailyActivityChart({
             Hover any bar for exact daily telemetry ({points.length}d window)
           </p>
         </div>
-        <div className="flex flex-wrap gap-1 rounded-lg border border-white/[0.08] bg-[#111115] p-0.5 text-[11px]">
+        <div className="flex w-full flex-wrap gap-1 rounded-lg border border-white/[0.08] bg-[#111115] p-0.5 text-[11px] sm:w-auto">
           {(
             [
               ['activeMinutes', 'Active Min'],
@@ -229,7 +229,7 @@ function ActivityHeatmap({ cells }: { cells: AnalyticsHeatmapCell[] }) {
   }
 
   return (
-    <div className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4 sm:p-5">
+    <div className="min-w-0 rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4 sm:p-5">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-xs font-semibold text-zinc-100">Time-of-Day Activity Heatmap</h3>
@@ -244,7 +244,7 @@ function ActivityHeatmap({ cells }: { cells: AnalyticsHeatmapCell[] }) {
         </span>
       </div>
 
-      <div className="overflow-x-auto pb-1">
+      <div data-no-swipe="true" className="overflow-x-auto pb-1">
         <div className="min-w-[540px] space-y-1">
           <div className="grid grid-cols-[36px_repeat(24,minmax(0,1fr))] gap-1 font-mono text-[9px] text-zinc-500">
             <span />
@@ -291,7 +291,7 @@ function ModuleBreakdownPanel({
   const maxViews = Math.max(1, ...pages.map((p) => p.views));
 
   return (
-    <div className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4 sm:p-5">
+    <div className="min-w-0 rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4 sm:p-5">
       <div className="mb-3 flex items-center justify-between">
         <div>
           <h3 className="text-xs font-semibold text-zinc-100">Module &amp; Page Engagement</h3>
@@ -360,7 +360,7 @@ function FeatureBreakdownPanel({
   const maxHits = Math.max(1, ...filtered.map((f) => f.hits));
 
   return (
-    <div className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4 sm:p-5">
+    <div className="min-w-0 rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4 sm:p-5">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-xs font-semibold text-zinc-100">Feature &amp; Action Adoption</h3>
@@ -467,7 +467,7 @@ function DeviceEnvironmentPanel({
 }) {
   const totalMode = Math.max(1, pwaCount + webCount);
   return (
-    <div className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4 sm:p-5">
+    <div className="min-w-0 rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4 sm:p-5">
       <div className="mb-3 flex items-center justify-between">
         <div>
           <h3 className="text-xs font-semibold text-zinc-100">Devices, Browsers &amp; Environment</h3>
@@ -516,7 +516,7 @@ function DeviceEnvironmentPanel({
 
 function EndpointHealthPanel({ endpoints }: { endpoints: AnalyticsEndpointStat[] }) {
   return (
-    <div className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4 sm:p-5">
+    <div className="min-w-0 rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-4 sm:p-5">
       <div className="mb-3 flex items-center justify-between">
         <div>
           <h3 className="text-xs font-semibold text-zinc-100">API Endpoint Health &amp; Latency</h3>
@@ -528,7 +528,7 @@ function EndpointHealthPanel({ endpoints }: { endpoints: AnalyticsEndpointStat[]
       {endpoints.length === 0 ? (
         <p className="py-8 text-center text-xs text-zinc-500">No API telemetry recorded yet.</p>
       ) : (
-        <div className="max-h-72 overflow-auto rounded-lg border border-white/[0.06] bg-[#08080a]">
+        <div data-no-swipe="true" className="max-h-72 overflow-auto rounded-lg border border-white/[0.06] bg-[#08080a]">
           <table className="w-full text-left text-[11px]">
             <thead className="border-b border-white/[0.06] bg-[#0b0b0e] font-mono text-[10px] text-zinc-500">
               <tr>
@@ -752,7 +752,7 @@ export function PlatformAnalyticsPanel({
           </div>
         </div>
 
-        <div className="overflow-x-auto rounded-lg border border-white/[0.07] bg-[#08080a]">
+        <div data-no-swipe="true" className="overflow-x-auto rounded-lg border border-white/[0.07] bg-[#08080a]">
           <table className="w-full min-w-[820px] text-left text-xs">
             <thead className="border-b border-white/[0.07] bg-[#0b0b0e] font-mono text-[10px] text-zinc-500">
               <tr>
@@ -1227,7 +1227,7 @@ export function UserDetailedAnalyticsPanel({
         {data.recentSessions.length === 0 ? (
           <p className="py-6 text-center text-xs text-zinc-500">No sessions tracked yet.</p>
         ) : (
-          <div className="max-h-80 overflow-auto rounded-lg border border-white/[0.07] bg-[#08080a]">
+          <div data-no-swipe="true" className="max-h-80 overflow-auto rounded-lg border border-white/[0.07] bg-[#08080a]">
             <table className="w-full min-w-[760px] text-left text-[11px]">
               <thead className="border-b border-white/[0.07] bg-[#0b0b0e] font-mono text-[10px] text-zinc-500">
                 <tr>

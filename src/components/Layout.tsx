@@ -100,6 +100,7 @@ export function Layout({
   const [swipeOffset, setSwipeOffset] = useState(0);
   const [slideDir, setSlideDir] = useState<'left' | 'right' | null>(null);
   const lastPrimaryPageRef = useRef<PageKey>('overview');
+  const desktopNavRef = useRef<HTMLDivElement | null>(null);
   const swipeStateRef = useRef<{
     x: number;
     y: number;
@@ -132,6 +133,11 @@ export function Layout({
   useEffect(() => {
     if (primaryMobileKeys.includes(page)) {
       lastPrimaryPageRef.current = page;
+    }
+    const navEl = desktopNavRef.current;
+    const activeLink = navEl?.querySelector<HTMLAnchorElement>(`[data-nav-key="${page}"]`);
+    if (activeLink) {
+      activeLink.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
     }
   }, [page]);
 
@@ -189,7 +195,7 @@ export function Layout({
   }
 
   function handleMainTouchStart(e: React.TouchEvent<HTMLElement>) {
-    if (window.innerWidth >= 768 || e.touches.length !== 1 || mobileMenuOpen) {
+    if (window.innerWidth >= 1024 || e.touches.length !== 1 || mobileMenuOpen) {
       swipeStateRef.current = null;
       return;
     }
@@ -260,7 +266,7 @@ export function Layout({
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#050506] text-zinc-100 pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:pb-0">
+    <div className="flex min-h-screen flex-col bg-[#050506] text-zinc-100 pb-[calc(4.75rem+env(safe-area-inset-bottom))] lg:pb-0">
       {/* Sticky Navigation Wrapper */}
       <div className="sticky top-0 z-30">
         {impersonating?.active && (
@@ -397,7 +403,7 @@ export function Layout({
               value={selectedSemesterId}
               onChange={(e) => onSelectSemester(Number(e.target.value))}
               aria-label="Select semester"
-              className="max-w-[138px] truncate rounded-lg border border-white/[0.09] bg-[#0e0e12] px-2 py-1.5 text-xs font-medium text-zinc-200 outline-none transition hover:border-white/20 focus:border-white/30 sm:max-w-none sm:px-2.5"
+              className="min-h-[36px] max-w-[138px] truncate rounded-lg border border-white/[0.09] bg-[#0e0e12] px-2 py-1.5 text-xs font-medium text-zinc-200 outline-none transition hover:border-white/20 focus:border-white/30 sm:max-w-none sm:px-2.5 lg:min-h-0"
             >
               {semesters.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -408,7 +414,7 @@ export function Layout({
 
             <button
               onClick={onOpenTimetableUpload}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-white/[0.09]"
+              className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-white/[0.09] lg:min-h-0 lg:min-w-0"
             >
               <Upload className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Upload Timetable</span>
@@ -418,7 +424,7 @@ export function Layout({
               <button
                 onClick={onLogout}
                 title="Lock Session"
-                className="rounded-lg border border-white/[0.08] p-1.5 text-zinc-400 transition hover:border-white/20 hover:text-zinc-100"
+                className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-white/[0.08] p-1.5 text-zinc-400 transition hover:border-white/20 hover:text-zinc-100 lg:min-h-0 lg:min-w-0"
               >
                 <LogOut className="h-3.5 w-3.5" />
               </button>
@@ -427,20 +433,24 @@ export function Layout({
         </div>
 
         {/* Desktop Hairline Sub-Nav */}
-        <div className="no-scrollbar mx-auto hidden w-full max-w-7xl items-center gap-1 overflow-x-auto px-4 sm:px-6 md:flex">
+        <div
+          ref={desktopNavRef}
+          className="no-scrollbar mx-auto hidden w-full max-w-7xl items-center gap-0.5 overflow-x-auto px-4 sm:px-6 lg:flex"
+        >
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = page === item.key;
             return (
               <a
                 key={item.key}
+                data-nav-key={item.key}
                 href={pageHref(item.key)}
                 onClick={(e) => {
                   if (isModifiedClick(e)) return;
                   e.preventDefault();
                   onNavigate(item.key);
                 }}
-                className={`relative flex shrink-0 items-center gap-1.5 whitespace-nowrap px-3 py-2 text-xs font-medium transition ${
+                className={`relative flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 py-2 text-xs font-medium transition xl:px-3 ${
                   active ? 'text-zinc-100' : 'text-zinc-500 hover:text-zinc-200'
                 }`}
               >
@@ -518,7 +528,7 @@ export function Layout({
             openMoreMenu('right');
           }
         }}
-        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-white/[0.08] bg-[#050506]/95 px-1.5 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] backdrop-blur-md md:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-white/[0.08] bg-[#050506]/95 px-1.5 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] backdrop-blur-md lg:hidden"
       >
         {primaryMobileItems.map((item) => {
           const Icon = item.icon;
@@ -570,7 +580,7 @@ export function Layout({
       {/* Mobile "More" Swipe Menu */}
       {mobileMenuOpen && (
         <div
-          className="animate-fade-in fixed inset-0 z-30 bg-black/75 backdrop-blur-sm md:hidden"
+          className="animate-fade-in fixed inset-0 z-30 bg-black/75 backdrop-blur-sm lg:hidden"
           onClick={() => setMobileMenuOpen(false)}
         >
           <div

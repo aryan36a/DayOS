@@ -201,6 +201,7 @@ function OutputItem({ output }: { output: NotebookOutput }) {
     const isErr = output.name === 'stderr';
     return (
       <pre
+        data-no-swipe="true"
         className={`overflow-x-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed ${
           isErr ? 'text-amber-300/90' : 'text-zinc-200'
         }`}
@@ -219,7 +220,10 @@ function OutputItem({ output }: { output: NotebookOutput }) {
           {output.evalue ? `: ${stripAnsi(output.evalue)}` : ''}
         </div>
         {trace && (
-          <pre className="mt-1.5 overflow-x-auto whitespace-pre-wrap break-words text-[10px] leading-relaxed text-rose-300/90">
+          <pre
+            data-no-swipe="true"
+            className="mt-1.5 overflow-x-auto whitespace-pre-wrap break-words text-[10px] leading-relaxed text-rose-300/90"
+          >
             {trace}
           </pre>
         )}
@@ -280,7 +284,10 @@ function OutputItem({ output }: { output: NotebookOutput }) {
           />
         ))}
       {plain && !html && !png && !jpeg && !svg && (
-        <pre className="overflow-x-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-sky-200">
+        <pre
+          data-no-swipe="true"
+          className="overflow-x-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-sky-200"
+        >
           {stripAnsi(plain)}
         </pre>
       )}
@@ -1108,7 +1115,9 @@ export function NotebookWorkspace({
                   <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
                   Colab Linked
                 </span>
-                <span className="font-mono text-[11px] text-zinc-300">{status.email}</span>
+                <span className="min-w-0 truncate font-mono text-[11px] text-zinc-300">
+                  {status.email}
+                </span>
                 {tier && (
                   <span className="rounded border border-white/[0.1] bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
                     {tier.replace('SUBSCRIPTION_TIER_', '')}
@@ -1121,7 +1130,7 @@ export function NotebookWorkspace({
                   onClick={toggleAutoStop}
                   disabled={savingAutoStop}
                   title="Automatically stop running Colab VMs if you stay offline from DayOS for 10 minutes or more"
-                  className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] transition-colors disabled:opacity-50 ${
+                  className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] transition-colors disabled:opacity-50 lg:min-h-0 lg:px-2 ${
                     (status.autoStopOfflineMins ?? 10) > 0
                       ? 'border-sky-500/30 bg-sky-500/10 text-sky-200 hover:bg-sky-500/20'
                       : 'border-white/[0.08] bg-[#111115] text-zinc-400 hover:border-white/20'
@@ -1141,7 +1150,7 @@ export function NotebookWorkspace({
                   type="button"
                   onClick={loadColabState}
                   title="Refresh runtimes"
-                  className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-[#111115] px-2 py-1 text-[11px] text-zinc-300 hover:border-white/20"
+                  className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-white/[0.08] bg-[#111115] px-2.5 py-1 text-[11px] text-zinc-300 hover:border-white/20 lg:min-h-0 lg:px-2"
                 >
                   <RefreshCw className="h-3 w-3" />
                   Refresh
@@ -1150,7 +1159,7 @@ export function NotebookWorkspace({
                   <button
                     type="button"
                     onClick={disconnectColab}
-                    className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-[#111115] px-2 py-1 text-[11px] text-zinc-400 hover:border-rose-500/40 hover:text-rose-300"
+                    className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-white/[0.08] bg-[#111115] px-2.5 py-1 text-[11px] text-zinc-400 hover:border-rose-500/40 hover:text-rose-300 lg:min-h-0 lg:px-2"
                   >
                     <LogOut className="h-3 w-3" />
                     Disconnect
@@ -1165,7 +1174,7 @@ export function NotebookWorkspace({
                   aria-label="Active Colab runtime"
                   value={selectedRuntimeId}
                   onChange={(e) => setSelectedRuntimeId(e.target.value)}
-                  className="rounded-lg border border-white/[0.1] bg-[#111115] px-2.5 py-1.5 font-mono text-[11px] text-zinc-200 outline-none focus:border-white/25"
+                  className="min-h-[36px] min-w-0 max-w-full flex-1 rounded-lg border border-white/[0.1] bg-[#111115] px-2.5 py-1.5 font-mono text-[11px] text-zinc-200 outline-none focus:border-white/25 sm:flex-none lg:min-h-0"
                 >
                   {runtimes.map((rt) => (
                     <option key={rt.id} value={rt.id}>
@@ -1181,7 +1190,7 @@ export function NotebookWorkspace({
                 value={selectedSpecKey}
                 onChange={(e) => setSelectedSpecKey(e.target.value)}
                 disabled={startingRuntime}
-                className="rounded-lg border border-white/[0.1] bg-[#111115] px-2.5 py-1.5 text-[11px] text-zinc-200 outline-none focus:border-white/25"
+                className="min-h-[36px] min-w-0 max-w-full rounded-lg border border-white/[0.1] bg-[#111115] px-2.5 py-1.5 text-[11px] text-zinc-200 outline-none focus:border-white/25 lg:min-h-0"
               >
                 {specs.length > 0 ? (
                   specs.map((sp) => {
@@ -1202,7 +1211,7 @@ export function NotebookWorkspace({
                 type="button"
                 onClick={startRuntime}
                 disabled={startingRuntime}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/35 bg-sky-500/15 px-3 py-1.5 text-[11px] font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
+                className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg border border-sky-400/35 bg-sky-500/15 px-3 py-1.5 text-[11px] font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-50 lg:min-h-0"
               >
                 {startingRuntime ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1217,7 +1226,7 @@ export function NotebookWorkspace({
                   <button
                     type="button"
                     onClick={interruptKernel}
-                    className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200 hover:bg-amber-500/20"
+                    className="inline-flex min-h-[36px] items-center justify-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200 hover:bg-amber-500/20 lg:min-h-0"
                   >
                     <Square className="h-3 w-3" />
                     Interrupt
@@ -1225,7 +1234,7 @@ export function NotebookWorkspace({
                   <button
                     type="button"
                     onClick={restartKernel}
-                    className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-[#111115] px-2.5 py-1.5 text-[11px] text-zinc-300 hover:border-white/25"
+                    className="inline-flex min-h-[36px] items-center justify-center gap-1 rounded-lg border border-white/[0.1] bg-[#111115] px-2.5 py-1.5 text-[11px] text-zinc-300 hover:border-white/25 lg:min-h-0"
                   >
                     <RotateCcw className="h-3 w-3" />
                     Restart
@@ -1233,7 +1242,7 @@ export function NotebookWorkspace({
                   <button
                     type="button"
                     onClick={stopRuntime}
-                    className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-200 hover:bg-rose-500/20"
+                    className="inline-flex min-h-[36px] items-center justify-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-200 hover:bg-rose-500/20 lg:min-h-0"
                   >
                     <Trash2 className="h-3 w-3" />
                     Stop VM
@@ -1298,7 +1307,7 @@ export function NotebookWorkspace({
             type="button"
             onClick={runAllCells}
             disabled={!activeRuntime || Boolean(kernelBusyCellId) || runningAll}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1.5 text-[11px] font-semibold text-zinc-950 hover:bg-white disabled:opacity-40"
+            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1.5 text-[11px] font-semibold text-zinc-950 hover:bg-white disabled:opacity-40 lg:min-h-0"
           >
             {runningAll ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />}
             Run All
@@ -1306,7 +1315,7 @@ export function NotebookWorkspace({
           <button
             type="button"
             onClick={() => addCell('code')}
-            className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-[#111115] px-2.5 py-1.5 text-[11px] text-zinc-200 hover:border-white/25"
+            className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-white/[0.1] bg-[#111115] px-2.5 py-1.5 text-[11px] text-zinc-200 hover:border-white/25 lg:min-h-0"
           >
             <Plus className="h-3 w-3" />
             Code
@@ -1314,7 +1323,7 @@ export function NotebookWorkspace({
           <button
             type="button"
             onClick={() => addCell('markdown')}
-            className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-[#111115] px-2.5 py-1.5 text-[11px] text-zinc-200 hover:border-white/25"
+            className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-white/[0.1] bg-[#111115] px-2.5 py-1.5 text-[11px] text-zinc-200 hover:border-white/25 lg:min-h-0"
           >
             <FileText className="h-3 w-3" />
             Markdown
@@ -1322,7 +1331,7 @@ export function NotebookWorkspace({
           <button
             type="button"
             onClick={clearAllOutputs}
-            className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-[#111115] px-2.5 py-1.5 text-[11px] text-zinc-400 hover:text-zinc-200"
+            className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-white/[0.1] bg-[#111115] px-2.5 py-1.5 text-[11px] text-zinc-400 hover:text-zinc-200 lg:min-h-0"
           >
             <Eraser className="h-3 w-3" />
             Clear Outputs
@@ -1335,7 +1344,7 @@ export function NotebookWorkspace({
               type="button"
               onClick={saveToDayosFile}
               disabled={savingDayos}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-medium text-emerald-200 hover:bg-emerald-500/20 disabled:opacity-50"
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-medium text-emerald-200 hover:bg-emerald-500/20 disabled:opacity-50 lg:min-h-0"
             >
               {savingDayos ? <Loader2 className="h-3 w-3 animate-spin" /> : <Save className="h-3 w-3" />}
               Save to DayOS
@@ -1346,7 +1355,7 @@ export function NotebookWorkspace({
               type="button"
               onClick={() => saveToGoogleDrive()}
               disabled={savingDrive}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1.5 text-[11px] font-medium text-sky-200 hover:bg-sky-500/20 disabled:opacity-50"
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1.5 text-[11px] font-medium text-sky-200 hover:bg-sky-500/20 disabled:opacity-50 lg:min-h-0"
             >
               {savingDrive ? (
                 <Loader2 className="h-3 w-3 animate-spin" />
@@ -1361,7 +1370,7 @@ export function NotebookWorkspace({
               href={resolvedColabUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/20"
+              className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/20 lg:min-h-0"
             >
               <ExternalLink className="h-3 w-3" />
               Open in Colab
@@ -1371,7 +1380,7 @@ export function NotebookWorkspace({
               type="button"
               onClick={() => saveToGoogleDrive({ openTab: true })}
               disabled={savingDrive}
-              className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/20 disabled:opacity-50"
+              className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/20 disabled:opacity-50 lg:min-h-0"
             >
               <ExternalLink className="h-3 w-3" />
               Open in Colab
@@ -1381,7 +1390,7 @@ export function NotebookWorkspace({
               href="https://colab.research.google.com/"
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-[#111115] px-2.5 py-1.5 text-[11px] text-zinc-300 hover:border-white/25"
+              className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-white/[0.1] bg-[#111115] px-2.5 py-1.5 text-[11px] text-zinc-300 hover:border-white/25 lg:min-h-0"
             >
               <ExternalLink className="h-3 w-3" />
               Colab Web
@@ -1390,7 +1399,7 @@ export function NotebookWorkspace({
           <button
             type="button"
             onClick={downloadIpynb}
-            className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-[#111115] px-2.5 py-1.5 text-[11px] text-zinc-300 hover:border-white/25"
+            className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-white/[0.1] bg-[#111115] px-2.5 py-1.5 text-[11px] text-zinc-300 hover:border-white/25 lg:min-h-0"
           >
             <Download className="h-3 w-3" />
             .ipynb
@@ -1428,12 +1437,12 @@ export function NotebookWorkspace({
                         onClick={() => runSingleCell(cell.id)}
                         disabled={!activeRuntime || (Boolean(kernelBusyCellId) && !isRunning)}
                         title="Run cell (Shift+Enter)"
-                        className="inline-flex items-center gap-1.5 rounded-md border border-white/[0.1] bg-[#141419] px-2 py-1 font-mono text-[11px] text-zinc-200 hover:border-sky-400/50 hover:text-sky-200 disabled:opacity-40"
+                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-white/[0.1] bg-[#141419] px-2.5 py-1 font-mono text-[11px] text-zinc-200 hover:border-sky-400/50 hover:text-sky-200 disabled:opacity-40 lg:min-h-0 lg:px-2"
                       >
                         {isRunning ? (
-                          <Loader2 className="h-3 w-3 animate-spin text-sky-300" />
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-300 lg:h-3 lg:w-3" />
                         ) : (
-                          <Play className="h-3 w-3 text-emerald-300" />
+                          <Play className="h-3.5 w-3.5 text-emerald-300 lg:h-3 lg:w-3" />
                         )}
                         <span>
                           [{isRunning ? '*' : cell.execution_count ?? ' '}]
@@ -1448,7 +1457,7 @@ export function NotebookWorkspace({
                             [cell.id]: !prev[cell.id],
                           }))
                         }
-                        className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-[#141419] px-2 py-1 font-mono text-[10px] text-zinc-400 hover:text-zinc-200"
+                        className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-white/[0.08] bg-[#141419] px-2.5 py-1 font-mono text-[10px] text-zinc-400 hover:text-zinc-200 lg:min-h-0 lg:px-2"
                       >
                         <FileText className="h-3 w-3" />
                         {isMdEdit ? 'Preview MD' : 'Edit MD'}
@@ -1459,12 +1468,12 @@ export function NotebookWorkspace({
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-1">
+                  <div className="flex items-center gap-0.5 sm:gap-1">
                     <button
                       type="button"
                       onClick={() => addCell('code', idx)}
                       title="Insert code cell below"
-                      className="rounded p-1 text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200 lg:h-6 lg:w-6"
                     >
                       <Code2 className="h-3.5 w-3.5" />
                     </button>
@@ -1473,7 +1482,7 @@ export function NotebookWorkspace({
                       onClick={() => moveCell(idx, -1)}
                       disabled={idx === 0}
                       title="Move up"
-                      className="rounded p-1 text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200 disabled:opacity-30"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200 disabled:opacity-30 lg:h-6 lg:w-6"
                     >
                       <ArrowUp className="h-3.5 w-3.5" />
                     </button>
@@ -1482,7 +1491,7 @@ export function NotebookWorkspace({
                       onClick={() => moveCell(idx, 1)}
                       disabled={idx === notebook.cells.length - 1}
                       title="Move down"
-                      className="rounded p-1 text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200 disabled:opacity-30"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200 disabled:opacity-30 lg:h-6 lg:w-6"
                     >
                       <ArrowDown className="h-3.5 w-3.5" />
                     </button>
@@ -1492,7 +1501,7 @@ export function NotebookWorkspace({
                         updateCells((cells) => cells.filter((c) => c.id !== cell.id))
                       }
                       title="Delete cell"
-                      className="rounded p-1 text-zinc-500 hover:bg-white/[0.06] hover:text-rose-400"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded text-zinc-500 hover:bg-white/[0.06] hover:text-rose-400 lg:h-6 lg:w-6"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -1532,7 +1541,8 @@ export function NotebookWorkspace({
                         }
                       }}
                       placeholder="# Write Python code (Shift+Enter to run on Colab)..."
-                      className="w-full resize-y rounded-lg border border-white/[0.07] bg-[#060608] p-3 font-mono text-xs leading-relaxed text-zinc-100 outline-none focus:border-sky-400/40"
+                      data-no-swipe="true"
+                      className="w-full resize-y rounded-lg border border-white/[0.07] bg-[#060608] p-3 font-mono text-[13px] leading-relaxed text-zinc-100 outline-none focus:border-sky-400/40 sm:text-xs"
                     />
                   </div>
                 ) : isMdEdit ? (
@@ -1547,7 +1557,8 @@ export function NotebookWorkspace({
                           cells.map((c) => (c.id === cell.id ? { ...c, source: val } : c))
                         );
                       }}
-                      className="w-full resize-y rounded-lg border border-white/[0.07] bg-[#060608] p-3 font-mono text-xs leading-relaxed text-zinc-200 outline-none focus:border-white/25"
+                      data-no-swipe="true"
+                      className="w-full resize-y rounded-lg border border-white/[0.07] bg-[#060608] p-3 font-mono text-[13px] leading-relaxed text-zinc-200 outline-none focus:border-white/25 sm:text-xs"
                     />
                   </div>
                 ) : (
@@ -1564,38 +1575,40 @@ export function NotebookWorkspace({
                 {stdinPrompt && stdinPrompt.cellId === cell.id && (
                   <form
                     onSubmit={submitStdin}
-                    className="mx-3 mb-3 flex items-center gap-2 rounded-lg border border-sky-500/30 bg-sky-500/10 p-2"
+                    className="mx-3 mb-3 flex flex-col gap-2 rounded-lg border border-sky-500/30 bg-sky-500/10 p-2.5 sm:flex-row sm:items-center"
                   >
                     <span className="font-mono text-[11px] text-sky-200">
                       {stdinPrompt.prompt || 'Input:'}
                     </span>
-                    <input
-                      autoFocus
-                      type={stdinPrompt.password ? 'password' : 'text'}
-                      value={stdinInput}
-                      onChange={(e) => setStdinInput(e.target.value)}
-                      placeholder="Type input and press Enter..."
-                      className="flex-1 rounded border border-white/[0.12] bg-[#060608] px-2.5 py-1 font-mono text-xs text-zinc-100 outline-none"
-                    />
-                    <button
-                      type="submit"
-                      className="rounded bg-zinc-100 px-2.5 py-1 text-[11px] font-semibold text-zinc-950"
-                    >
-                      Send
-                    </button>
+                    <div className="flex flex-1 items-center gap-2">
+                      <input
+                        autoFocus
+                        type={stdinPrompt.password ? 'password' : 'text'}
+                        value={stdinInput}
+                        onChange={(e) => setStdinInput(e.target.value)}
+                        placeholder="Type input and press Enter..."
+                        className="min-h-[36px] min-w-0 flex-1 rounded border border-white/[0.12] bg-[#060608] px-2.5 py-1 font-mono text-xs text-zinc-100 outline-none sm:min-h-0"
+                      />
+                      <button
+                        type="submit"
+                        className="min-h-[36px] shrink-0 rounded bg-zinc-100 px-3 py-1 text-[11px] font-semibold text-zinc-950 sm:min-h-0"
+                      >
+                        Send
+                      </button>
+                    </div>
                   </form>
                 )}
 
                 {uploadPrompt && uploadPrompt.cellId === cell.id && uploadPrompt.docId === docId && (
-                  <div className="mx-3 mb-3 space-y-2 rounded-lg border border-sky-500/35 bg-sky-500/10 p-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
+                  <div className="mx-3 mb-3 space-y-2.5 rounded-lg border border-sky-500/35 bg-sky-500/10 p-3">
+                    <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="flex items-start gap-2 sm:items-center">
                         {uploadPrompt.phase === 'picking' ? (
-                          <Upload className="h-4 w-4 shrink-0 text-sky-300" />
+                          <Upload className="mt-0.5 h-4 w-4 shrink-0 text-sky-300 sm:mt-0" />
                         ) : (
-                          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-sky-300" />
+                          <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-sky-300 sm:mt-0" />
                         )}
-                        <div>
+                        <div className="min-w-0">
                           <p className="text-xs font-semibold text-zinc-100">
                             {uploadPrompt.multiple
                               ? 'Upload files to Colab runtime'
@@ -1605,9 +1618,9 @@ export function NotebookWorkspace({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex w-full items-center gap-2 sm:w-auto">
                         <label
-                          className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-semibold transition ${
+                          className={`inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition sm:min-h-0 sm:flex-none sm:text-[11px] ${
                             uploadPrompt.phase === 'picking'
                               ? 'cursor-pointer bg-zinc-100 text-zinc-950 hover:bg-white'
                               : 'cursor-not-allowed bg-zinc-100/40 text-zinc-950/70'
@@ -1627,7 +1640,7 @@ export function NotebookWorkspace({
                           type="button"
                           onClick={cancelColabUpload}
                           disabled={cancellingUpload || uploadPrompt.phase === 'uploading'}
-                          className="rounded-lg border border-white/[0.15] bg-[#111115] px-2.5 py-1.5 text-[11px] text-zinc-300 hover:border-white/30 hover:text-zinc-100 disabled:opacity-40"
+                          className="min-h-[40px] shrink-0 rounded-lg border border-white/[0.15] bg-[#111115] px-3 py-1.5 text-xs text-zinc-300 hover:border-white/30 hover:text-zinc-100 disabled:opacity-40 sm:min-h-0 sm:px-2.5 sm:text-[11px]"
                         >
                           Cancel
                         </button>

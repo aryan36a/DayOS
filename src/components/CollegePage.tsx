@@ -582,7 +582,10 @@ export function CollegePage({
           {actionError}
         </div>
       )}
-      <div className="no-scrollbar flex items-center gap-1 overflow-x-auto border-b border-white/[0.08] pb-2">
+      <div
+        data-no-swipe="true"
+        className="no-scrollbar flex items-center gap-1 overflow-x-auto border-b border-white/[0.08] pb-2"
+      >
         {[
           { key: 'daily', label: 'Daily Check-In', icon: Calendar },
           { key: 'week-att', label: 'Weekly Attendance', icon: CalendarDays },
@@ -1129,14 +1132,14 @@ export function CollegePage({
       {/* TAB 3: WEEKLY TIMETABLE */}
       {subTab === 'weekly' && (
         <div className="space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs text-zinc-500">
               {slots.length} weekly slot(s) · {daysOrder.map((d) => DAY_SHORT[d]).join(' / ')}
             </span>
-            <div className="inline-flex rounded-lg border border-white/[0.08] bg-[#0b0b0e] p-0.5 text-[11px]">
+            <div className="inline-flex shrink-0 rounded-lg border border-white/[0.08] bg-[#0b0b0e] p-0.5 text-[11px]">
               <button
                 onClick={() => setWeeklyMode('matrix')}
-                className={`rounded-md px-2.5 py-1 font-medium transition ${
+                className={`shrink-0 whitespace-nowrap rounded-md px-2.5 py-1.5 font-medium transition lg:py-1 ${
                   weeklyMode === 'matrix' ? 'bg-zinc-100 text-zinc-950' : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
@@ -1144,7 +1147,7 @@ export function CollegePage({
               </button>
               <button
                 onClick={() => setWeeklyMode('list')}
-                className={`rounded-md px-2.5 py-1 font-medium transition ${
+                className={`shrink-0 whitespace-nowrap rounded-md px-2.5 py-1.5 font-medium transition lg:py-1 ${
                   weeklyMode === 'list' ? 'bg-zinc-100 text-zinc-950' : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
@@ -1164,7 +1167,10 @@ export function CollegePage({
               </button>
             </div>
           ) : weeklyMode === 'matrix' ? (
-            <div className="overflow-x-auto rounded-xl border border-white/[0.08] bg-[#0b0b0e]">
+            <div
+              data-no-swipe="true"
+              className="overflow-x-auto rounded-xl border border-white/[0.08] bg-[#0b0b0e]"
+            >
               <div
                 className="grid min-w-[820px]"
                 style={{
