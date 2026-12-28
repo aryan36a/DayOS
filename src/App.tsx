@@ -32,14 +32,48 @@ import type {
   SemestersResponse,
 } from './types';
 
+const VALID_PAGES = new Set<PageKey>([
+  'overview',
+  'college',
+  'assignments',
+  'resources',
+  'classroom',
+  'colab',
+  'exams',
+  'sleep',
+  'todos',
+  'goals',
+  'expenses',
+  'semesters',
+  'settings',
+  'admin',
+]);
+
+function readInitialPageFromUrl(): PageKey {
+  const qs = new URLSearchParams(window.location.search);
+  if (qs.has('colab')) return 'colab';
+  if (qs.has('classroom')) return 'classroom';
+  const requested = qs.get('page') as PageKey | null;
+  if (requested && VALID_PAGES.has(requested)) return requested;
+  return 'overview';
+}
+
+function buildPageUrl(target: PageKey): string {
+  const url = new URL(window.location.href);
+  url.searchParams.delete('colab');
+  url.searchParams.delete('classroom');
+  if (target === 'overview') {
+    url.searchParams.delete('page');
+  } else {
+    url.searchParams.set('page', target);
+  }
+  const qs = url.searchParams.toString();
+  return `${url.pathname}${qs ? `?${qs}` : ''}${url.hash}`;
+}
+
 export function App() {
   const [auth, setAuth] = useState<AuthStatus | null>(null);
-  const [page, setPage] = useState<PageKey>(() => {
-    const qs = new URLSearchParams(window.location.search);
-    if (qs.has('colab')) return 'colab';
-    if (qs.has('classroom')) return 'classroom';
-    return 'overview';
-  });
+  const [page, setPage] = useState<PageKey>(readInitialPageFromUrl);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [semestersData, setSemestersData] = useState<SemestersResponse | null>(null);
   const [selectedSemesterId, setSelectedSemesterId] = useState<number | null>(null);
@@ -64,19 +98,43 @@ export function App() {
     });
   }, []);
 
+  const navigateToPage = useCallback((nextPage: PageKey, { replace = false } = {}) => {
+    setPage(nextPage);
+    const nextUrl = buildPageUrl(nextPage);
+    if (`${window.location.pathname}${window.location.search}${window.location.hash}` !== nextUrl) {
+      if (replace) {
+        window.history.replaceState({}, '', nextUrl);
+      } else {
+        window.history.pushState({}, '', nextUrl);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setPage(readInitialPageFromUrl());
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
   const bootstrap = useCallback(async () => {
     const data = await api.get<BootstrapResponse>('/api/bootstrap');
     setAuth(data.auth);
     if (data.auth.authenticated && data.settings && data.semesters) {
       applyWorkspace(data.settings, data.semesters);
+      const actorRole = (data.auth.actor ?? data.auth.user)?.role;
+      const requested = readInitialPageFromUrl();
+      if (requested === 'admin' && actorRole !== 'admin') {
+        navigateToPage('overview', { replace: true });
+      }
     } else {
       setSettings(null);
       setSemestersData(null);
       setSelectedSemesterId(null);
       lastActiveSemesterRef.current = null;
-      setPage('overview');
     }
-  }, [applyWorkspace]);
+  }, [applyWorkspace, navigateToPage]);
 
   const checkAuth = useCallback(async () => {
     const status = await api.get<AuthStatus>('/api/auth/status');
@@ -134,7 +192,7 @@ export function App() {
     lastActiveSemesterRef.current = null;
     setSelectedSemesterId(null);
     await bootstrap();
-    setPage('overview');
+    navigateToPage('overview', { replace: true });
   }
 
   async function handleToggleImpersonateReadOnly(readOnly: boolean) {
@@ -147,7 +205,7 @@ export function App() {
     lastActiveSemesterRef.current = null;
     setSelectedSemesterId(null);
     await bootstrap();
-    setPage('admin');
+    navigateToPage('admin', { replace: true });
   }
 
   async function handleLogout() {
@@ -160,7 +218,7 @@ export function App() {
     setSemestersData(null);
     setSelectedSemesterId(null);
     lastActiveSemesterRef.current = null;
-    setPage('overview');
+    navigateToPage('overview', { replace: true });
   }
 
   if (!auth) {
@@ -195,7 +253,7 @@ export function App() {
     <>
       <Layout
         page={page}
-        onNavigate={setPage}
+        onNavigate={navigateToPage}
         settings={settings}
         currentUser={auth.user}
         actorUser={actorUser}
@@ -218,7 +276,7 @@ export function App() {
             settings={settings}
             semesterId={selectedSemesterId}
             semestersData={semestersData}
-            onNavigate={setPage}
+            onNavigate={navigateToPage}
             onOpenUpload={() => setUploadOpen(true)}
             refreshSignal={refreshSignal}
             onDataChanged={refreshWorkspaceOnly}
@@ -265,7 +323,7 @@ export function App() {
 
         {page === 'classroom' && (
           <ClassroomPage semesterId={selectedSemesterId} semesterName={selectedSemName}
-            onDataChanged={refreshWorkspaceOnly} onNavigate={setPage} />
+            onDataChanged={refreshWorkspaceOnly} onNavigate={navigateToPage} />
         )}
 
         {page === 'colab' && (
@@ -315,7 +373,7 @@ export function App() {
             onRefresh={bumpRefresh}
             onOpenSemesterTimetable={(id) => {
               setSelectedSemesterId(id);
-              setPage('college');
+              navigateToPage('college');
             }}
           />
         )}

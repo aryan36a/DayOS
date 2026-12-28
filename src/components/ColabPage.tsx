@@ -21,6 +21,7 @@ import {
   COLAB_API,
   createEmptyNotebook,
   isNotebookFileName,
+  makeCellId,
   parseIpynb,
   serializeIpynb,
   type ColabDriveNotebook,
@@ -34,6 +35,18 @@ import { NotebookWorkspace } from './NotebookWorkspace';
 import type { Subject, SubjectFile, SubjectFilesResponse } from '../types';
 
 const SCRATCH_STORAGE_KEY = 'dayos_colab_scratch_v1';
+const TABS_STORAGE_KEY = 'dayos_colab_tabs_v1';
+
+interface OpenNotebookTab {
+  tabId: string;
+  title: string;
+  notebook: NotebookDocument;
+  sessionPath: string;
+  dayosFile: SubjectFile | null;
+  driveNotebook: { id: string; colabUrl: string } | null;
+  dirty: boolean;
+}
+
 const CALLBACK_MESSAGES: Record<string, { tone: 'ok' | 'err'; text: string }> = {
   connected: { tone: 'ok', text: 'Google Colab connected. Select a runtime or run any cell.' },
   denied: { tone: 'err', text: 'Google Colab sign-in was cancelled.' },
@@ -51,6 +64,75 @@ const CALLBACK_MESSAGES: Record<string, { tone: 'ok' | 'err'; text: string }> = 
   },
 };
 
+function makeScratchTab(title = 'scratch_lab.ipynb', notebook?: NotebookDocument): OpenNotebookTab {
+  const tabId = `tab-${makeCellId()}`;
+  return {
+    tabId,
+    title,
+    notebook: notebook || createEmptyNotebook('DayOS Colab Lab'),
+    sessionPath: `${tabId}-${title}`,
+    dayosFile: null,
+    driveNotebook: null,
+    dirty: false,
+  };
+}
+
+function loadInitialTabs(): { tabs: OpenNotebookTab[]; activeTabId: string } {
+  try {
+    const rawTabs = localStorage.getItem(TABS_STORAGE_KEY);
+    if (rawTabs) {
+      const parsed = JSON.parse(rawTabs) as {
+        activeTabId?: string;
+        tabs?: Array<{
+          tabId: string;
+          title: string;
+          doc: Record<string, unknown>;
+          sessionPath?: string;
+          dayosFile?: SubjectFile | null;
+          driveNotebook?: { id: string; colabUrl: string } | null;
+          dirty?: boolean;
+        }>;
+      };
+      if (Array.isArray(parsed?.tabs) && parsed.tabs.length > 0) {
+        const restored: OpenNotebookTab[] = [];
+        for (const t of parsed.tabs.slice(0, 12)) {
+          try {
+            restored.push({
+              tabId: t.tabId || `tab-${makeCellId()}`,
+              title: t.title || 'scratch_lab.ipynb',
+              notebook: parseIpynb(t.doc),
+              sessionPath: t.sessionPath || `${t.tabId}-${t.title || 'dayos.ipynb'}`,
+              dayosFile: t.dayosFile || null,
+              driveNotebook: t.driveNotebook || null,
+              dirty: Boolean(t.dirty),
+            });
+          } catch {}
+        }
+        if (restored.length > 0) {
+          const active = restored.some((t) => t.tabId === parsed.activeTabId)
+            ? (parsed.activeTabId as string)
+            : restored[0].tabId;
+          return { tabs: restored, activeTabId: active };
+        }
+      }
+    }
+  } catch {}
+
+  try {
+    const legacy = localStorage.getItem(SCRATCH_STORAGE_KEY);
+    if (legacy) {
+      const parsed = JSON.parse(legacy) as { title?: string; doc?: Record<string, unknown> };
+      if (parsed?.doc) {
+        const tab = makeScratchTab(parsed.title || 'scratch_lab.ipynb', parseIpynb(parsed.doc));
+        return { tabs: [tab], activeTabId: tab.tabId };
+      }
+    }
+  } catch {}
+
+  const first = makeScratchTab();
+  return { tabs: [first], activeTabId: first.tabId };
+}
+
 interface ColabPageProps {
   semesterId: number;
   semesterName: string;
@@ -63,33 +145,14 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
     return CALLBACK_MESSAGES[code] || null;
   });
 
-  const [notebookTitle, setNotebookTitle] = useState<string>(() => {
-    try {
-      const saved = localStorage.getItem(SCRATCH_STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved) as { title?: string };
-        if (parsed?.title) return parsed.title;
-      }
-    } catch {}
-    return 'scratch_lab.ipynb';
-  });
+  const initialTabState = useMemo(loadInitialTabs, []);
+  const [tabs, setTabs] = useState<OpenNotebookTab[]>(initialTabState.tabs);
+  const [activeTabId, setActiveTabId] = useState<string>(initialTabState.activeTabId);
 
-  const [notebook, setNotebook] = useState<NotebookDocument>(() => {
-    try {
-      const saved = localStorage.getItem(SCRATCH_STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved) as { doc?: Record<string, unknown> };
-        if (parsed?.doc) return parseIpynb(parsed.doc);
-      }
-    } catch {}
-    return createEmptyNotebook('DayOS Colab Lab');
-  });
-
-  const [activeDayosFile, setActiveDayosFile] = useState<SubjectFile | null>(null);
-  const [activeDriveNotebook, setActiveDriveNotebook] = useState<{
-    id: string;
-    colabUrl: string;
-  } | null>(null);
+  const activeTab = useMemo(
+    () => tabs.find((t) => t.tabId === activeTabId) || tabs[0],
+    [tabs, activeTabId]
+  );
 
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [dayosFiles, setDayosFiles] = useState<SubjectFile[]>([]);
@@ -122,14 +185,22 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
   }, []);
 
   useEffect(() => {
-    if (activeDayosFile || activeDriveNotebook) return;
     try {
-      localStorage.setItem(
-        SCRATCH_STORAGE_KEY,
-        JSON.stringify({ title: notebookTitle, doc: JSON.parse(serializeIpynb(notebook)) })
-      );
+      const payload = {
+        activeTabId: activeTab.tabId,
+        tabs: tabs.slice(0, 12).map((t) => ({
+          tabId: t.tabId,
+          title: t.title,
+          doc: JSON.parse(serializeIpynb(t.notebook)),
+          sessionPath: t.sessionPath,
+          dayosFile: t.dayosFile,
+          driveNotebook: t.driveNotebook,
+          dirty: t.dirty,
+        })),
+      };
+      localStorage.setItem(TABS_STORAGE_KEY, JSON.stringify(payload));
     } catch {}
-  }, [notebook, notebookTitle, activeDayosFile, activeDriveNotebook]);
+  }, [tabs, activeTab.tabId]);
 
   const loadSemesterData = useCallback(async () => {
     try {
@@ -209,17 +280,75 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
     setColabStatus(st);
   }, []);
 
+  const patchTabNotebook = useCallback(
+    (docId: string, updater: (prev: NotebookDocument) => NotebookDocument) => {
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.tabId === docId ? { ...t, notebook: updater(t.notebook), dirty: true } : t
+        )
+      );
+    },
+    []
+  );
+
+  const updateActiveTab = useCallback(
+    (updater: (tab: OpenNotebookTab) => OpenNotebookTab) => {
+      setTabs((prev) => prev.map((t) => (t.tabId === activeTab.tabId ? updater(t) : t)));
+    },
+    [activeTab.tabId]
+  );
+
+  function addScratchTab() {
+    const count = tabs.filter((t) => !t.dayosFile && !t.driveNotebook).length + 1;
+    const title = count === 1 ? 'scratch_lab.ipynb' : `scratch_${count}.ipynb`;
+    const nextTab = makeScratchTab(title, createEmptyNotebook(`DayOS Colab Lab ${count}`));
+    setTabs((prev) => [...prev, nextTab]);
+    setActiveTabId(nextTab.tabId);
+    setSideMsg(`Opened new tab "${title}".`);
+    setSideErr('');
+  }
+
+  function closeTab(tabId: string) {
+    setTabs((prev) => {
+      if (prev.length <= 1) {
+        const fresh = makeScratchTab();
+        setActiveTabId(fresh.tabId);
+        return [fresh];
+      }
+      const idx = prev.findIndex((t) => t.tabId === tabId);
+      const next = prev.filter((t) => t.tabId !== tabId);
+      if (tabId === activeTab.tabId) {
+        const fallback = next[Math.min(idx, next.length - 1)] || next[0];
+        setActiveTabId(fallback.tabId);
+      }
+      return next;
+    });
+  }
+
   async function openDayosNotebook(file: SubjectFile) {
+    const existing = tabs.find((t) => t.dayosFile?.id === file.id);
+    if (existing) {
+      setActiveTabId(existing.tabId);
+      return;
+    }
     setSideErr('');
     setSideMsg('');
     try {
       const res = await fetch(`/api/files/${file.id}/content`, { credentials: 'include' });
       const text = await res.text();
       const parsed = parseIpynb(text);
-      setNotebook(parsed);
-      setNotebookTitle(file.original_name);
-      setActiveDayosFile(file);
-      setActiveDriveNotebook(null);
+      const tabId = `dayos-${file.id}`;
+      const newTab: OpenNotebookTab = {
+        tabId,
+        title: file.original_name,
+        notebook: parsed,
+        sessionPath: file.original_name,
+        dayosFile: file,
+        driveNotebook: null,
+        dirty: false,
+      };
+      setTabs((prev) => [...prev, newTab]);
+      setActiveTabId(tabId);
       setSideMsg(`Opened "${file.original_name}" from ${file.subject_code || file.subject_name || 'DayOS'}.`);
     } catch (e) {
       setSideErr(e instanceof Error ? e.message : 'Could not open DayOS notebook.');
@@ -227,6 +356,11 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
   }
 
   async function openDriveNotebook(item: ColabDriveNotebook) {
+    const existing = tabs.find((t) => t.driveNotebook?.id === item.id);
+    if (existing) {
+      setActiveTabId(existing.tabId);
+      return;
+    }
     setSideErr('');
     setSideMsg('');
     try {
@@ -236,23 +370,22 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
         colabUrl: string;
         notebook: Record<string, unknown>;
       }>(`${COLAB_API}/drive/notebooks/${encodeURIComponent(item.id)}`);
-      setNotebook(parseIpynb(res.notebook));
-      setNotebookTitle(res.name);
-      setActiveDayosFile(null);
-      setActiveDriveNotebook({ id: res.id, colabUrl: res.colabUrl });
+      const tabId = `drive-${res.id}`;
+      const newTab: OpenNotebookTab = {
+        tabId,
+        title: res.name,
+        notebook: parseIpynb(res.notebook),
+        sessionPath: res.name,
+        dayosFile: null,
+        driveNotebook: { id: res.id, colabUrl: res.colabUrl },
+        dirty: false,
+      };
+      setTabs((prev) => [...prev, newTab]);
+      setActiveTabId(tabId);
       setSideMsg(`Opened "${res.name}" from Google Drive.`);
     } catch (e) {
       setSideErr(e instanceof Error ? e.message : 'Could not load Drive notebook.');
     }
-  }
-
-  function startBlankNotebook() {
-    setActiveDayosFile(null);
-    setActiveDriveNotebook(null);
-    setNotebookTitle('scratch_lab.ipynb');
-    setNotebook(createEmptyNotebook('DayOS Colab Lab'));
-    setSideMsg('Created new scratch notebook.');
-    setSideErr('');
   }
 
   function handleLocalUpload(e: React.ChangeEvent<HTMLInputElement>) {
@@ -263,11 +396,10 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
     reader.onload = () => {
       try {
         const parsed = parseIpynb(String(reader.result || ''));
-        setActiveDayosFile(null);
-        setActiveDriveNotebook(null);
-        setNotebookTitle(file.name);
-        setNotebook(parsed);
-        setSideMsg(`Loaded "${file.name}" from your device.`);
+        const newTab = makeScratchTab(file.name, parsed);
+        setTabs((prev) => [...prev, newTab]);
+        setActiveTabId(newTab.tabId);
+        setSideMsg(`Loaded "${file.name}" in a new tab.`);
         setSideErr('');
       } catch (err) {
         setSideErr(err instanceof Error ? err.message : 'Invalid .ipynb file.');
@@ -282,10 +414,10 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
     setSavingToSubject(true);
     setSideErr('');
     try {
-      const fileName = notebookTitle.toLowerCase().endsWith('.ipynb')
-        ? notebookTitle
-        : `${notebookTitle}.ipynb`;
-      const blob = new Blob([serializeIpynb(notebook)], {
+      const fileName = activeTab.title.toLowerCase().endsWith('.ipynb')
+        ? activeTab.title
+        : `${activeTab.title}.ipynb`;
+      const blob = new Blob([serializeIpynb(activeTab.notebook)], {
         type: 'application/x-ipynb+json',
       });
       const fd = new FormData();
@@ -298,8 +430,12 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
       const res = await api.upload<{ ok: boolean; files: SubjectFile[] }>('/api/files/upload', fd);
       const created = res.files?.[0] || null;
       if (created) {
-        setActiveDayosFile(created);
-        setNotebookTitle(created.original_name);
+        updateActiveTab((t) => ({
+          ...t,
+          title: created.original_name,
+          dayosFile: created,
+          dirty: false,
+        }));
       }
       setSaveModalOpen(false);
       setSideMsg(`Saved "${fileName}" into DayOS Resources.`);
@@ -353,11 +489,11 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
           />
           <button
             type="button"
-            onClick={startBlankNotebook}
+            onClick={addScratchTab}
             className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#111115] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-white/25"
           >
             <Plus className="h-3.5 w-3.5" />
-            New Scratchpad
+            New Tab
           </button>
           <button
             type="button"
@@ -367,7 +503,7 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
             <Upload className="h-3.5 w-3.5" />
             Load .ipynb
           </button>
-          {!activeDayosFile && (
+          {!activeTab.dayosFile && (
             <button
               type="button"
               onClick={() => setSaveModalOpen(true)}
@@ -377,6 +513,15 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
               Save to Subject
             </button>
           )}
+          <a
+            href={activeTab.driveNotebook?.colabUrl || 'https://colab.research.google.com/'}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/20"
+          >
+            <ExternalLink className="h-3.5 w-3.5" />
+            Open Colab Web
+          </a>
         </div>
       </div>
 
@@ -427,24 +572,24 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
           {/* Active Notebook Title */}
           <div className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-3.5 space-y-2">
             <label htmlFor="colab-nb-title" className="block font-mono text-[10px] uppercase tracking-wider text-zinc-500">
-              Active Notebook
+              Active Tab Name
             </label>
             <input
               id="colab-nb-title"
               type="text"
-              value={notebookTitle}
-              onChange={(e) => setNotebookTitle(e.target.value)}
+              value={activeTab.title}
+              onChange={(e) => updateActiveTab((t) => ({ ...t, title: e.target.value }))}
               className="w-full rounded-lg border border-white/[0.09] bg-[#111115] px-2.5 py-1.5 font-mono text-xs text-zinc-100 outline-none focus:border-white/25"
             />
-            {activeDayosFile && (
+            {activeTab.dayosFile && (
               <p className="text-[11px] text-emerald-300/90">
-                Linked to DayOS: {activeDayosFile.subject_code || activeDayosFile.subject_name} /{' '}
-                {activeDayosFile.folder_path}
+                Linked to DayOS: {activeTab.dayosFile.subject_code || activeTab.dayosFile.subject_name} /{' '}
+                {activeTab.dayosFile.folder_path}
               </p>
             )}
-            {activeDriveNotebook && (
+            {activeTab.driveNotebook && (
               <a
-                href={activeDriveNotebook.colabUrl}
+                href={activeTab.driveNotebook.colabUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 text-[11px] text-sky-300 hover:underline"
@@ -478,7 +623,8 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
             ) : (
               <div className="max-h-52 space-y-1 overflow-y-auto pr-1">
                 {dayosNotebooks.map((f) => {
-                  const selected = activeDayosFile?.id === f.id;
+                  const isOpen = tabs.some((t) => t.dayosFile?.id === f.id);
+                  const selected = activeTab.dayosFile?.id === f.id;
                   return (
                     <button
                       key={f.id}
@@ -487,6 +633,8 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
                       className={`w-full rounded-lg border px-2.5 py-2 text-left transition ${
                         selected
                           ? 'border-sky-400/40 bg-sky-500/10 text-sky-100'
+                          : isOpen
+                          ? 'border-white/[0.14] bg-[#14141b] text-zinc-200'
                           : 'border-white/[0.06] bg-[#111115] text-zinc-300 hover:border-white/20'
                       }`}
                     >
@@ -496,6 +644,7 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
                       </div>
                       <div className="mt-0.5 truncate font-mono text-[10px] text-zinc-500">
                         {f.subject_code || f.subject_name} · {formatBytes(f.size_bytes)}
+                        {isOpen ? ' · Open' : ''}
                       </div>
                     </button>
                   );
@@ -616,16 +765,78 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
         </aside>
 
         {/* Main Interactive Notebook Canvas */}
-        <div className="min-w-0">
+        <div className="min-w-0 space-y-3">
+          {/* Open Notebook Tabs Strip */}
+          <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-1.5">
+            {tabs.map((tab) => {
+              const active = tab.tabId === activeTab.tabId;
+              const badge = tab.dayosFile ? 'DayOS' : tab.driveNotebook ? 'Drive' : 'Scratch';
+              return (
+                <div
+                  key={tab.tabId}
+                  className={`group flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition ${
+                    active
+                      ? 'border-sky-400/40 bg-sky-500/15 text-zinc-100'
+                      : 'border-white/[0.06] bg-[#111115] text-zinc-400 hover:border-white/20 hover:text-zinc-200'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setActiveTabId(tab.tabId)}
+                    className="flex max-w-[180px] items-center gap-1.5 truncate text-left"
+                  >
+                    <FileCode className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                    <span className="truncate font-medium">{tab.title}</span>
+                    {tab.dirty && (
+                      <span title="Unsaved changes" className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400" />
+                    )}
+                    <span className="rounded bg-white/[0.06] px-1 py-0.2 font-mono text-[9px] text-zinc-400">
+                      {badge}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => closeTab(tab.tabId)}
+                    aria-label={`Close ${tab.title}`}
+                    className="rounded p-0.5 text-zinc-500 hover:bg-white/[0.08] hover:text-zinc-200"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              );
+            })}
+            <button
+              type="button"
+              onClick={addScratchTab}
+              title="Open new notebook tab"
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-dashed border-white/[0.12] px-2.5 py-1.5 text-[11px] text-zinc-400 hover:border-white/25 hover:text-zinc-200"
+            >
+              <Plus className="h-3 w-3" />
+            </button>
+          </div>
+
           <NotebookWorkspace
-            notebook={notebook}
-            onChangeNotebook={setNotebook}
-            title={notebookTitle}
-            sessionPath={notebookTitle || 'dayos.ipynb'}
-            dayosFile={activeDayosFile}
+            docId={activeTab.tabId}
+            notebook={activeTab.notebook}
+            onChangeNotebook={(next) =>
+              updateActiveTab((t) => ({ ...t, notebook: next, dirty: true }))
+            }
+            onPatchNotebook={patchTabNotebook}
+            title={activeTab.title}
+            sessionPath={activeTab.sessionPath}
+            dayosFile={activeTab.dayosFile}
+            initialDriveFile={activeTab.driveNotebook}
             onDayosSaved={() => {
+              updateActiveTab((t) => ({ ...t, dirty: false }));
               loadSemesterData();
               onDataChanged();
+            }}
+            onDriveSaved={(saved) => {
+              updateActiveTab((t) => ({
+                ...t,
+                driveNotebook: { id: saved.id, colabUrl: saved.colabUrl },
+              }));
+              loadDriveNotebooks();
             }}
             onRuntimeChange={handleRuntimeChange}
           />
@@ -648,8 +859,8 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
             <input
               id="colab-save-name"
               type="text"
-              value={notebookTitle}
-              onChange={(e) => setNotebookTitle(e.target.value)}
+              value={activeTab.title}
+              onChange={(e) => updateActiveTab((t) => ({ ...t, title: e.target.value }))}
               className="w-full rounded-lg border border-white/[0.09] bg-[#111115] px-3 py-2 font-mono text-xs text-zinc-100"
             />
           </div>

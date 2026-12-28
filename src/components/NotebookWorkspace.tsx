@@ -43,13 +43,33 @@ import type { SubjectFile } from '../types';
 interface NotebookWorkspaceProps {
   notebook: NotebookDocument;
   onChangeNotebook: (next: NotebookDocument) => void;
+  docId?: string;
+  onPatchNotebook?: (docId: string, updater: (prev: NotebookDocument) => NotebookDocument) => void;
   title?: string;
   sessionPath?: string;
   dayosFile?: SubjectFile | null;
+  initialDriveFile?: { id: string; colabUrl: string } | null;
   onDayosSaved?: () => void;
+  onDriveSaved?: (saved: { id: string; name: string; colabUrl: string }) => void;
   compact?: boolean;
   onRuntimeChange?: (runtime: ColabRuntime | null, status: ColabStatus | null) => void;
   extraToolbarActions?: React.ReactNode;
+}
+
+function deriveColabUrlFromSource(sourceUrl?: string): string {
+  if (!sourceUrl) return '';
+  try {
+    const url = new URL(sourceUrl);
+    if (url.hostname === 'colab.research.google.com' && url.pathname.startsWith('/drive/')) {
+      return url.href;
+    }
+    if (url.hostname === 'drive.google.com') {
+      const m = url.pathname.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+      const id = m?.[1] || url.searchParams.get('id');
+      if (id) return `https://colab.research.google.com/drive/${encodeURIComponent(id)}`;
+    }
+  } catch {}
+  return '';
 }
 
 function renderInlineMarkdown(text: string): React.ReactNode[] {
@@ -257,10 +277,14 @@ function OutputItem({ output }: { output: NotebookOutput }) {
 export function NotebookWorkspace({
   notebook,
   onChangeNotebook,
+  docId = 'default',
+  onPatchNotebook,
   title = 'notebook.ipynb',
   sessionPath = 'dayos.ipynb',
   dayosFile = null,
+  initialDriveFile = null,
   onDayosSaved,
+  onDriveSaved,
   compact = false,
   onRuntimeChange,
   extraToolbarActions,
@@ -286,16 +310,27 @@ export function NotebookWorkspace({
   const [editingMarkdown, setEditingMarkdown] = useState<Record<string, boolean>>({});
   const [savingDayos, setSavingDayos] = useState(false);
   const [savingDrive, setSavingDrive] = useState(false);
-  const [driveUrl, setDriveUrl] = useState('');
+  const [driveFileId, setDriveFileId] = useState(initialDriveFile?.id || '');
+  const [driveUrl, setDriveUrl] = useState(initialDriveFile?.colabUrl || '');
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
   const notebookRef = useRef(notebook);
   notebookRef.current = notebook;
+  const docIdRef = useRef(docId);
+  docIdRef.current = docId;
   const abortRef = useRef<AbortController | null>(null);
   const stopAllRef = useRef(false);
 
   const activeRuntime = runtimes.find((r) => r.id === selectedRuntimeId) || null;
+  const resolvedDriveId = driveFileId || initialDriveFile?.id || '';
+  const resolvedColabUrl =
+    driveUrl || initialDriveFile?.colabUrl || deriveColabUrlFromSource(dayosFile?.source_url);
+
+  useEffect(() => {
+    setDriveFileId(initialDriveFile?.id || '');
+    setDriveUrl(initialDriveFile?.colabUrl || '');
+  }, [docId, initialDriveFile?.id, initialDriveFile?.colabUrl]);
 
   useEffect(() => {
     onRuntimeChange?.(activeRuntime, status);
@@ -454,16 +489,35 @@ export function NotebookWorkspace({
     }
   }
 
-  function updateCells(updater: (cells: NotebookCell[]) => NotebookCell[]) {
+  function updateCells(
+    updater: (cells: NotebookCell[]) => NotebookCell[],
+    targetDocId = docIdRef.current
+  ) {
+    if (onPatchNotebook) {
+      if (targetDocId === docIdRef.current) {
+        const nextLocal = {
+          ...notebookRef.current,
+          cells: updater(notebookRef.current.cells),
+        };
+        notebookRef.current = nextLocal;
+      }
+      onPatchNotebook(targetDocId, (cur) => ({ ...cur, cells: updater(cur.cells) }));
+      return;
+    }
     const cur = notebookRef.current;
     const next = { ...cur, cells: updater(cur.cells) };
     notebookRef.current = next;
     onChangeNotebook(next);
   }
 
-  function appendCellOutput(cellId: string, updater: (outputs: NotebookOutput[]) => NotebookOutput[]) {
-    updateCells((cells) =>
-      cells.map((c) => (c.id === cellId ? { ...c, outputs: updater(c.outputs) } : c))
+  function appendCellOutput(
+    cellId: string,
+    updater: (outputs: NotebookOutput[]) => NotebookOutput[],
+    targetDocId = docIdRef.current
+  ) {
+    updateCells(
+      (cells) => cells.map((c) => (c.id === cellId ? { ...c, outputs: updater(c.outputs) } : c)),
+      targetDocId
     );
   }
 
@@ -476,6 +530,8 @@ export function NotebookWorkspace({
       setError('Another cell is currently running.');
       return false;
     }
+    const targetDocId = docIdRef.current;
+    const targetSessionPath = sessionPath;
     const target = notebookRef.current.cells.find((c) => c.id === cellId);
     if (!target || target.cell_type !== 'code') return true;
 
@@ -483,8 +539,10 @@ export function NotebookWorkspace({
     setNotice('');
     setKernelBusyCellId(cellId);
     setStdinPrompt(null);
-    updateCells((cells) =>
-      cells.map((c) => (c.id === cellId ? { ...c, outputs: [], execution_count: null } : c))
+    updateCells(
+      (cells) =>
+        cells.map((c) => (c.id === cellId ? { ...c, outputs: [], execution_count: null } : c)),
+      targetDocId
     );
 
     const controller = new AbortController();
@@ -493,57 +551,75 @@ export function NotebookWorkspace({
 
     const handleEvent = (evt: ColabStreamEvent) => {
       if (evt.type === 'stream') {
-        appendCellOutput(cellId, (outs) => {
-          const last = outs[outs.length - 1];
-          if (last && last.output_type === 'stream' && last.name === evt.name) {
-            return [
-              ...outs.slice(0, -1),
-              { ...last, text: `${normalizeLines(last.text)}${evt.text}` },
-            ];
-          }
-          return [...outs, { output_type: 'stream', name: evt.name, text: evt.text }];
-        });
+        appendCellOutput(
+          cellId,
+          (outs) => {
+            const last = outs[outs.length - 1];
+            if (last && last.output_type === 'stream' && last.name === evt.name) {
+              return [
+                ...outs.slice(0, -1),
+                { ...last, text: `${normalizeLines(last.text)}${evt.text}` },
+              ];
+            }
+            return [...outs, { output_type: 'stream', name: evt.name, text: evt.text }];
+          },
+          targetDocId
+        );
       } else if (evt.type === 'execute_result') {
-        appendCellOutput(cellId, (outs) => [
-          ...outs,
-          {
-            output_type: 'execute_result',
-            execution_count: evt.executionCount,
-            data: evt.data as Record<string, string | string[]>,
-            metadata: evt.metadata,
-          },
-        ]);
+        appendCellOutput(
+          cellId,
+          (outs) => [
+            ...outs,
+            {
+              output_type: 'execute_result',
+              execution_count: evt.executionCount,
+              data: evt.data as Record<string, string | string[]>,
+              metadata: evt.metadata,
+            },
+          ],
+          targetDocId
+        );
       } else if (evt.type === 'display_data' || evt.type === 'update_display_data') {
-        appendCellOutput(cellId, (outs) => [
-          ...outs,
-          {
-            output_type: 'display_data',
-            data: evt.data as Record<string, string | string[]>,
-            metadata: evt.metadata,
-          },
-        ]);
+        appendCellOutput(
+          cellId,
+          (outs) => [
+            ...outs,
+            {
+              output_type: 'display_data',
+              data: evt.data as Record<string, string | string[]>,
+              metadata: evt.metadata,
+            },
+          ],
+          targetDocId
+        );
       } else if (evt.type === 'clear_output') {
-        appendCellOutput(cellId, () => []);
+        appendCellOutput(cellId, () => [], targetDocId);
       } else if (evt.type === 'error') {
         hadError = true;
-        appendCellOutput(cellId, (outs) => [
-          ...outs,
-          {
-            output_type: 'error',
-            ename: evt.ename,
-            evalue: evt.evalue,
-            traceback: evt.traceback,
-          },
-        ]);
+        appendCellOutput(
+          cellId,
+          (outs) => [
+            ...outs,
+            {
+              output_type: 'error',
+              ename: evt.ename,
+              evalue: evt.evalue,
+              traceback: evt.traceback,
+            },
+          ],
+          targetDocId
+        );
       } else if (evt.type === 'stdin_request') {
         setStdinPrompt({ cellId, prompt: evt.prompt, password: evt.password });
       } else if (evt.type === 'done') {
         if (evt.status === 'error') hadError = true;
         if (evt.executionCount !== null && evt.executionCount !== undefined) {
-          updateCells((cells) =>
-            cells.map((c) =>
-              c.id === cellId ? { ...c, execution_count: evt.executionCount } : c
-            )
+          updateCells(
+            (cells) =>
+              cells.map((c) =>
+                c.id === cellId ? { ...c, execution_count: evt.executionCount } : c
+              ),
+            targetDocId
           );
         }
       }
@@ -552,7 +628,7 @@ export function NotebookWorkspace({
     try {
       await executeColabCell(
         selectedRuntimeId,
-        { code: target.source, sessionPath },
+        { code: target.source, sessionPath: targetSessionPath },
         handleEvent,
         controller.signal
       );
@@ -641,7 +717,8 @@ export function NotebookWorkspace({
     }
   }
 
-  async function saveToGoogleDrive() {
+  async function saveToGoogleDrive({ openTab = false }: { openTab?: boolean } = {}) {
+    const popup = openTab ? window.open('about:blank', '_blank') : null;
     setSavingDrive(true);
     setError('');
     setNotice('');
@@ -651,11 +728,19 @@ export function NotebookWorkspace({
         {
           name: title.endsWith('.ipynb') ? title : `${title}.ipynb`,
           notebook: JSON.parse(serializeIpynb(notebookRef.current)),
+          ...(resolvedDriveId ? { driveFileId: resolvedDriveId } : {}),
         }
       );
+      setDriveFileId(saved.id);
       setDriveUrl(saved.colabUrl);
+      onDriveSaved?.(saved);
       setNotice(`Saved "${saved.name}" to your Google Drive.`);
+      if (popup && saved.colabUrl) {
+        popup.opener = null;
+        popup.location.href = saved.colabUrl;
+      }
     } catch (e) {
+      if (popup) popup.close();
       setError(e instanceof Error ? e.message : 'Could not save notebook to Google Drive.');
     } finally {
       setSavingDrive(false);
@@ -943,7 +1028,7 @@ export function NotebookWorkspace({
           {status?.connected && status.driveFileEnabled && (
             <button
               type="button"
-              onClick={saveToGoogleDrive}
+              onClick={() => saveToGoogleDrive()}
               disabled={savingDrive}
               className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1.5 text-[11px] font-medium text-sky-200 hover:bg-sky-500/20 disabled:opacity-50"
             >
@@ -952,8 +1037,39 @@ export function NotebookWorkspace({
               ) : (
                 <HardDriveUpload className="h-3 w-3" />
               )}
-              Save to Drive
+              {resolvedDriveId ? 'Update Drive' : 'Save to Drive'}
             </button>
+          )}
+          {resolvedColabUrl ? (
+            <a
+              href={resolvedColabUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/20"
+            >
+              <ExternalLink className="h-3 w-3" />
+              Open in Colab
+            </a>
+          ) : status?.connected && status.driveFileEnabled ? (
+            <button
+              type="button"
+              onClick={() => saveToGoogleDrive({ openTab: true })}
+              disabled={savingDrive}
+              className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/20 disabled:opacity-50"
+            >
+              <ExternalLink className="h-3 w-3" />
+              Open in Colab
+            </button>
+          ) : (
+            <a
+              href="https://colab.research.google.com/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-[#111115] px-2.5 py-1.5 text-[11px] text-zinc-300 hover:border-white/25"
+            >
+              <ExternalLink className="h-3 w-3" />
+              Colab Web
+            </a>
           )}
           <button
             type="button"

@@ -52,6 +52,12 @@ interface LayoutProps {
   children: React.ReactNode;
 }
 
+const pageHref = (key: PageKey) => (key === 'overview' ? '/' : `/?page=${key}`);
+
+function isModifiedClick(e: React.MouseEvent<HTMLAnchorElement>) {
+  return e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0;
+}
+
 const NAV_ITEMS: { key: PageKey; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { key: 'overview', label: 'Today', icon: LayoutDashboard },
   { key: 'college', label: 'Classes', icon: GraduationCap },
@@ -426,9 +432,14 @@ export function Layout({
             const Icon = item.icon;
             const active = page === item.key;
             return (
-              <button
+              <a
                 key={item.key}
-                onClick={() => onNavigate(item.key)}
+                href={pageHref(item.key)}
+                onClick={(e) => {
+                  if (isModifiedClick(e)) return;
+                  e.preventDefault();
+                  onNavigate(item.key);
+                }}
                 className={`relative flex shrink-0 items-center gap-1.5 whitespace-nowrap px-3 py-2 text-xs font-medium transition ${
                   active ? 'text-zinc-100' : 'text-zinc-500 hover:text-zinc-200'
                 }`}
@@ -443,7 +454,7 @@ export function Layout({
                 {active && (
                   <span className="absolute inset-x-2 bottom-0 h-[1.5px] bg-zinc-100" />
                 )}
-              </button>
+              </a>
             );
           })}
         </div>
@@ -671,9 +682,12 @@ export function Layout({
                   const Icon = item.icon;
                   const active = page === item.key;
                   return (
-                    <button
+                    <a
                       key={item.key}
-                      onClick={() => {
+                      href={pageHref(item.key)}
+                      onClick={(e) => {
+                        if (isModifiedClick(e)) return;
+                        e.preventDefault();
                         setMobileMenuOpen(false);
                         navigateWithSlide(item.key, 'left');
                       }}
@@ -691,7 +705,7 @@ export function Layout({
                         <Icon className="h-3.5 w-3.5" />
                       </span>
                       <span className="truncate">{item.label}</span>
-                    </button>
+                    </a>
                   );
                 })}
               </div>
@@ -707,9 +721,12 @@ export function Layout({
                   const Icon = item.icon;
                   const active = page === item.key;
                   return (
-                    <button
+                    <a
                       key={item.key}
-                      onClick={() => {
+                      href={pageHref(item.key)}
+                      onClick={(e) => {
+                        if (isModifiedClick(e)) return;
+                        e.preventDefault();
                         setMobileMenuOpen(false);
                         navigateWithSlide(item.key, 'left');
                       }}
@@ -732,7 +749,7 @@ export function Layout({
                           {pendingApprovalsCount}
                         </span>
                       )}
-                    </button>
+                    </a>
                   );
                 })}
               </div>
