@@ -906,6 +906,12 @@ export function AssignmentsPage({
             )}
 
             <div className="flex flex-wrap items-center gap-3 font-mono text-[10px]">
+              {a.source_url && (
+                <a href={a.source_url} target="_blank" rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-sky-300 hover:underline">
+                  <ExternalLink className="h-3 w-3" /> Google Classroom
+                </a>
+              )}
               {due && (
                 <span className={`inline-flex items-center gap-1 ${due.tone}`}>
                   {due.text.startsWith('Overdue') ? (

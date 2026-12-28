@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   Download,
+  ExternalLink,
   FileArchive,
   FileCode,
   File as FileIcon,
@@ -133,6 +134,12 @@ export function FilePreviewModal({ file, onClose }: FilePreviewModalProps) {
             >
               {FILE_KIND_META[file.kind].label}
             </span>
+            {file.source_url && (
+              <a href={file.source_url} target="_blank" rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 text-xs text-sky-300 hover:underline">
+                <ExternalLink className="h-3.5 w-3.5" /> Open original
+              </a>
+            )}
             <a
               href={`/api/files/${file.id}/content?download=1`}
               className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white"

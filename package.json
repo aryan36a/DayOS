@@ -11,7 +11,8 @@
     "build": "vite build",
     "start": "node --env-file-if-exists=.env server/index.mjs",
     "migrate:turso": "node --env-file-if-exists=.env scripts/push-to-turso.mjs",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:classroom": "node --test --test-isolation=none server/classroom.test.mjs"
   },
   "dependencies": {
     "@libsql/client": "^0.18.0",

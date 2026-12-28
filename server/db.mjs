@@ -224,7 +224,7 @@ export async function seedUserDefaults(userId, displayName = 'Student', tx = nul
   }
 }
 
-const SCHEMA_VERSION = '5';
+const SCHEMA_VERSION = '6';
 
 export async function closeDb() {
   try {
@@ -532,7 +532,40 @@ export async function initSchema() {
   await migrateToMultiUser();
   await migrateSlotInstructor();
   await migrateAssignmentsAndTodos();
+  await migrateClassroom();
   await setSetting('schema_version', SCHEMA_VERSION);
+}
+
+async function migrateClassroom() {
+  await execSql(`
+    CREATE TABLE IF NOT EXISTS classroom_connections (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      account_id TEXT NOT NULL,
+      email TEXT NOT NULL,
+      tokens_encrypted TEXT NOT NULL,
+      scopes TEXT NOT NULL,
+      connected_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS classroom_oauth_states (
+      state_hash TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      browser_hash TEXT NOT NULL,
+      verifier TEXT NOT NULL,
+      requested_scopes TEXT NOT NULL,
+      expires_at INTEGER NOT NULL
+    );
+  `);
+  for (const table of ['assignments', 'todos', 'subject_files']) {
+    if (!(await hasColumn(table, 'classroom_key'))) {
+      await execSql(`ALTER TABLE ${table} ADD COLUMN classroom_key TEXT NOT NULL DEFAULT '';`);
+    }
+    if (!(await hasColumn(table, 'source_url'))) {
+      await execSql(`ALTER TABLE ${table} ADD COLUMN source_url TEXT NOT NULL DEFAULT '';`);
+    }
+    const destination = table === 'subject_files' ? 'subject_id, folder_path' : 'subject_id';
+    await execSql(`CREATE UNIQUE INDEX IF NOT EXISTS idx_${table}_classroom
+      ON ${table}(user_id, ${destination}, classroom_key) WHERE classroom_key != '';`);
+  }
 }
 
 async function migrateSlotInstructor() {

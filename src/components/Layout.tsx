@@ -4,6 +4,7 @@ import {
   GraduationCap,
   FolderOpen,
   Library,
+  BookOpen,
   FileCheck2,
   Moon,
   CheckSquare,
@@ -39,6 +40,7 @@ const NAV_ITEMS: { key: PageKey; label: string; icon: React.ComponentType<{ clas
   { key: 'college', label: 'Classes', icon: GraduationCap },
   { key: 'assignments', label: 'Assignments', icon: FolderOpen },
   { key: 'resources', label: 'Resources', icon: Library },
+  { key: 'classroom', label: 'Classroom', icon: BookOpen },
   { key: 'exams', label: 'Exams & Marks', icon: FileCheck2 },
   { key: 'sleep', label: 'Sleep', icon: Moon },
   { key: 'todos', label: 'To-Do', icon: CheckSquare },
@@ -92,7 +94,7 @@ export function Layout({
   const primaryMobileKeys: PageKey[] = ['overview', 'college', 'todos', 'expenses'];
   const primaryMobileItems = navItems.filter((item) => primaryMobileKeys.includes(item.key));
   const secondaryMobileItems = navItems.filter((item) => !primaryMobileKeys.includes(item.key));
-  const academicMoreKeys: PageKey[] = ['assignments', 'resources', 'exams', 'semesters'];
+  const academicMoreKeys: PageKey[] = ['assignments', 'resources', 'classroom', 'exams', 'semesters'];
   const academicMoreItems = secondaryMobileItems.filter((i) => academicMoreKeys.includes(i.key));
   const systemMoreItems = secondaryMobileItems.filter((i) => !academicMoreKeys.includes(i.key));
   const isSecondaryActive = secondaryMobileItems.some((item) => item.key === page);
@@ -288,7 +290,7 @@ export function Layout({
         </div>
 
         {/* Desktop Hairline Sub-Nav */}
-        <div className="mx-auto hidden max-w-7xl items-center gap-1 px-4 sm:px-6 md:flex">
+        <div className="no-scrollbar mx-auto hidden w-full max-w-7xl items-center gap-1 overflow-x-auto px-4 sm:px-6 md:flex">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = page === item.key;
@@ -296,7 +298,7 @@ export function Layout({
               <button
                 key={item.key}
                 onClick={() => onNavigate(item.key)}
-                className={`relative flex items-center gap-1.5 px-3 py-2 text-xs font-medium transition ${
+                className={`relative flex shrink-0 items-center gap-1.5 whitespace-nowrap px-3 py-2 text-xs font-medium transition ${
                   active ? 'text-zinc-100' : 'text-zinc-500 hover:text-zinc-200'
                 }`}
               >

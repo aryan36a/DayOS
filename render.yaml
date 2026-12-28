@@ -15,6 +15,12 @@ services:
         value: "true"
       - key: USER_TZ_OFFSET_MINS
         value: "330"
+      - key: GOOGLE_CLASSROOM_APP_URL
+        value: https://dayos-cockpit.onrender.com
+      - key: GOOGLE_CLASSROOM_REDIRECT_URI
+        value: https://dayos-cockpit.onrender.com/api/integrations/classroom/callback
+      - key: CLASSROOM_TIME_ZONE
+        value: Asia/Kolkata
       - key: TURSO_DATABASE_URL
         sync: false
       - key: TURSO_AUTH_TOKEN

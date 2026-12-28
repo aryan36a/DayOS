@@ -44,6 +44,8 @@ import {
 } from './auth.mjs';
 import { computeAttendanceStats, recalcGoalProgress } from './stats.mjs';
 import { isS3Configured, s3PutObject, s3GetObject, s3DeleteObject } from './s3.mjs';
+import { createClassroomRouter } from './classroom.mjs';
+import { safeUrl } from './classroom-data.mjs';
 
 await initSchema();
 
@@ -455,6 +457,7 @@ app.post('/api/sleep/webhook', async (req, res) => {
 
 // Protect all data endpoints below
 app.use('/api', requireAuth);
+app.use('/api/integrations/classroom', createClassroomRouter());
 
 // ---------------- ADMIN USER MANAGEMENT ----------------
 app.get('/api/admin/users', requireAdmin, async (_req, res) => {
@@ -3775,14 +3778,16 @@ app.post('/api/import', async (req, res) => {
       );
     }
 
+    const todoMap = new Map();
     for (const r of data.todos || []) {
       const mappedSem = r.semester_id ? semMap.get(r.semester_id) ?? null : null;
       const mappedSub = r.subject_id ? subMap.get(r.subject_id) ?? null : null;
-      await runSql(
-        'INSERT INTO todos (user_id, title, notes, due_date, due_time, priority, category, semester_id, subject_id, resource_url, completed, completed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        [userId, r.title, r.notes || '', r.due_date || '', r.due_time || '', r.priority || 'medium', r.category || 'College', mappedSem, mappedSub, r.resource_url || '', r.completed || 0, r.completed_at || '', r.created_at || new Date().toISOString()],
+      const info = await runSql(
+        'INSERT INTO todos (user_id, title, notes, due_date, due_time, priority, category, semester_id, subject_id, resource_url, completed, completed_at, created_at, classroom_key, source_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [userId, r.title, r.notes || '', r.due_date || '', r.due_time || '', r.priority || 'medium', r.category || 'College', mappedSem, mappedSub, r.resource_url || '', r.completed || 0, r.completed_at || '', r.created_at || new Date().toISOString(), r.classroom_key || '', safeUrl(r.source_url)],
         tx
       );
+      todoMap.set(r.id, info.lastInsertRowid);
     }
 
     const habitMap = new Map();
@@ -3853,8 +3858,8 @@ app.post('/api/import', async (req, res) => {
       const mappedSub = subMap.get(r.subject_id);
       if (!mappedSem || !mappedSub) continue;
       const info = await runSql(
-        `INSERT INTO assignments (user_id, semester_id, subject_id, title, description, assignment_type, status, priority, due_date, due_time, max_marks, obtained_marks, submission_url, submitted_at, notes, syllabus_ps, is_selected, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO assignments (user_id, semester_id, subject_id, title, description, assignment_type, status, priority, due_date, due_time, max_marks, obtained_marks, submission_url, submitted_at, notes, syllabus_ps, is_selected, created_at, updated_at, classroom_key, source_url)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           userId,
           mappedSem,
@@ -3875,10 +3880,19 @@ app.post('/api/import', async (req, res) => {
           r.is_selected ?? 1,
           r.created_at || new Date().toISOString(),
           r.updated_at || new Date().toISOString(),
+          r.classroom_key || '',
+          safeUrl(r.source_url),
         ],
         tx
       );
       asgMap.set(r.id, info.lastInsertRowid);
+    }
+
+    for (const r of data.todos || []) {
+      if (r.assignment_id && asgMap.has(r.assignment_id)) {
+        await runSql('UPDATE todos SET assignment_id = ? WHERE id = ? AND user_id = ?',
+          [asgMap.get(r.assignment_id), todoMap.get(r.id), userId], tx);
+      }
     }
 
     for (const r of data.subject_folders || []) {
@@ -3899,8 +3913,8 @@ app.post('/api/import', async (req, res) => {
       if (!mappedSem || !mappedSub) continue;
       const mappedAsg = r.assignment_id ? asgMap.get(r.assignment_id) ?? null : null;
       const info = await runSql(
-        `INSERT INTO subject_files (user_id, semester_id, subject_id, assignment_id, folder_path, original_name, stored_path, mime_type, size_bytes, kind, notes, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO subject_files (user_id, semester_id, subject_id, assignment_id, folder_path, original_name, stored_path, mime_type, size_bytes, kind, notes, created_at, classroom_key, source_url)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           userId,
           mappedSem,
@@ -3914,6 +3928,8 @@ app.post('/api/import', async (req, res) => {
           r.kind || 'resource',
           r.notes || '',
           r.created_at || new Date().toISOString(),
+          r.classroom_key || '',
+          safeUrl(r.source_url),
         ],
         tx
       );

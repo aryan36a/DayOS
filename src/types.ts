@@ -3,6 +3,7 @@ export type PageKey =
   | 'college'
   | 'assignments'
   | 'resources'
+  | 'classroom'
   | 'exams'
   | 'sleep'
   | 'todos'
@@ -320,6 +321,8 @@ export type AssignmentPriority = 'urgent' | 'high' | 'medium' | 'low';
 export type SubjectFileKind = 'brief' | 'submission' | 'resource' | 'notes';
 
 export interface SubjectFile {
+  source_url?: string;
+  classroom_key?: string;
   id: number;
   semester_id: number;
   subject_id: number;
@@ -350,6 +353,8 @@ export interface SubjectFolder {
 }
 
 export interface Assignment {
+  source_url?: string;
+  classroom_key?: string;
   id: number;
   semester_id: number;
   subject_id: number;

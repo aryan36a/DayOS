@@ -3,6 +3,7 @@
 A personal minimal productivity cockpit built with React, TypeScript, Tailwind CSS, Express, and SQLite (`node:sqlite` locally or **Turso** cloud SQLite for free hosting).
 
 ## Features
+- **Google Classroom**: Browse enrolled courses, assignments, materials and announcements. Select individual attachments to copy or save as links, import a post into a chosen subject/resource folder, or create a local to-do/assignment with its deadline. Google connection setup: [docs/google-classroom.md](docs/google-classroom.md).
 - **PIN / Password Gate**: First-time setup screen, signed HttpOnly session cookies, and passcode change in Settings.
 - **8-Semester Tracker (Starting Sem 6)**: Sem 1–4 baseline CGPA (`7.03`), Sem 5 results pending, Sem 6 active by default, Sem 7–8 upcoming.
 - **College Timetable, Weekly Attendance & Holiday/Half-Day**:
