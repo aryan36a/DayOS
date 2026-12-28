@@ -683,7 +683,19 @@ export function NotebookWorkspace({
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
             Checking Google Colab connection...
           </div>
-        ) : !status?.configured ? (
+        ) : !status ? (
+          <div className="flex items-center justify-between gap-2 text-xs text-zinc-400">
+            <span>Unable to load Google Colab status.</span>
+            <button
+              type="button"
+              onClick={loadColabState}
+              className="inline-flex items-center gap-1 rounded-md border border-white/[0.1] bg-[#111115] px-2.5 py-1 text-[11px] text-zinc-200 hover:border-white/25"
+            >
+              <RefreshCw className="h-3 w-3" />
+              Retry
+            </button>
+          </div>
+        ) : !status.configured ? (
           <div className="flex items-start gap-2.5 text-xs text-amber-200">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
             <div>

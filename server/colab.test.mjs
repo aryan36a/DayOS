@@ -422,6 +422,19 @@ after(async () => {
   await fs.rm(scratch, { recursive: true, force: true });
 });
 
+test('migrates existing schema v8 databases cleanly when initSchema runs', async () => {
+  await db.runSql('DROP TABLE IF EXISTS colab_oauth_states');
+  await db.runSql('DROP TABLE IF EXISTS colab_connections');
+  await db.setSetting('schema_version', '8');
+  await db.initSchema();
+  const ver = await db.getSetting('schema_version');
+  assert.equal(ver, '9');
+  const tbl = await db.queryGet(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'colab_connections'"
+  );
+  assert.equal(tbl?.name, 'colab_connections');
+});
+
 test('derives Colab redirect URI and isolates token encryption AAD from Classroom', () => {
   const cfg = colabConfig();
   assert.equal(cfg.redirectUri, 'http://localhost:3001/api/integrations/colab/callback');

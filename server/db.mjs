@@ -224,7 +224,7 @@ export async function seedUserDefaults(userId, displayName = 'Student', tx = nul
   }
 }
 
-const SCHEMA_VERSION = '8';
+const SCHEMA_VERSION = '9';
 
 export async function closeDb() {
   try {
