@@ -13,6 +13,7 @@ import { CollegePage } from './components/CollegePage';
 import { AssignmentsPage } from './components/AssignmentsPage';
 import { ResourcesPage } from './components/ResourcesPage';
 import { ClassroomPage } from './components/ClassroomPage';
+import { ColabPage } from './components/ColabPage';
 import { ExamsPage } from './components/ExamsPage';
 import { SleepPage } from './components/SleepPage';
 import { TodosPage } from './components/TodosPage';
@@ -33,7 +34,12 @@ import type {
 
 export function App() {
   const [auth, setAuth] = useState<AuthStatus | null>(null);
-  const [page, setPage] = useState<PageKey>(() => new URLSearchParams(window.location.search).has('classroom') ? 'classroom' : 'overview');
+  const [page, setPage] = useState<PageKey>(() => {
+    const qs = new URLSearchParams(window.location.search);
+    if (qs.has('colab')) return 'colab';
+    if (qs.has('classroom')) return 'classroom';
+    return 'overview';
+  });
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [semestersData, setSemestersData] = useState<SemestersResponse | null>(null);
   const [selectedSemesterId, setSelectedSemesterId] = useState<number | null>(null);
@@ -260,6 +266,14 @@ export function App() {
         {page === 'classroom' && (
           <ClassroomPage semesterId={selectedSemesterId} semesterName={selectedSemName}
             onDataChanged={refreshWorkspaceOnly} onNavigate={setPage} />
+        )}
+
+        {page === 'colab' && (
+          <ColabPage
+            semesterId={selectedSemesterId}
+            semesterName={selectedSemName}
+            onDataChanged={refreshWorkspaceOnly}
+          />
         )}
 
         {page === 'sleep' && (

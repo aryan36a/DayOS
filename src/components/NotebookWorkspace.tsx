@@ -1,0 +1,1159 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  ArrowDown,
+  ArrowUp,
+  CheckCircle2,
+  Code2,
+  Cpu,
+  Download,
+  Eraser,
+  ExternalLink,
+  FileText,
+  HardDriveUpload,
+  Loader2,
+  LogOut,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Square,
+  Terminal,
+  Trash2,
+} from 'lucide-react';
+import { api } from '../lib/api';
+import {
+  COLAB_API,
+  executeColabCell,
+  makeCellId,
+  normalizeLines,
+  serializeIpynb,
+  stripAnsi,
+  type ColabRuntime,
+  type ColabRuntimeSpec,
+  type ColabStatus,
+  type ColabStreamEvent,
+  type NotebookCell,
+  type NotebookDocument,
+  type NotebookOutput,
+} from '../lib/colab';
+import type { SubjectFile } from '../types';
+
+interface NotebookWorkspaceProps {
+  notebook: NotebookDocument;
+  onChangeNotebook: (next: NotebookDocument) => void;
+  title?: string;
+  sessionPath?: string;
+  dayosFile?: SubjectFile | null;
+  onDayosSaved?: () => void;
+  compact?: boolean;
+  onRuntimeChange?: (runtime: ColabRuntime | null, status: ColabStatus | null) => void;
+  extraToolbarActions?: React.ReactNode;
+}
+
+function renderInlineMarkdown(text: string): React.ReactNode[] {
+  const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\([^)]+\))/g);
+  return parts.map((part, i) => {
+    if (part.startsWith('`') && part.endsWith('`') && part.length >= 2) {
+      return (
+        <code key={i} className="rounded bg-white/[0.08] px-1 py-0.5 font-mono text-[11px] text-sky-200">
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    if (part.startsWith('**') && part.endsWith('**') && part.length >= 4) {
+      return (
+        <strong key={i} className="font-semibold text-zinc-100">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    const linkMatch = part.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+    if (linkMatch) {
+      const href = /^https?:\/\//i.test(linkMatch[2]) ? linkMatch[2] : '#';
+      return (
+        <a
+          key={i}
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-sky-300 underline hover:text-sky-200"
+        >
+          {linkMatch[1]}
+        </a>
+      );
+    }
+    return <React.Fragment key={i}>{part}</React.Fragment>;
+  });
+}
+
+function SafeMarkdownBlock({ source }: { source: string }) {
+  const lines = source.split('\n');
+  const nodes: React.ReactNode[] = [];
+  let inCode = false;
+  let codeLines: string[] = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.trim().startsWith('```')) {
+      if (inCode) {
+        nodes.push(
+          <pre
+            key={`code-${i}`}
+            className="my-2 overflow-x-auto rounded-lg border border-white/[0.08] bg-[#060608] p-3 font-mono text-[11px] text-zinc-200"
+          >
+            {codeLines.join('\n')}
+          </pre>
+        );
+        codeLines = [];
+        inCode = false;
+      } else {
+        inCode = true;
+      }
+      continue;
+    }
+    if (inCode) {
+      codeLines.push(line);
+      continue;
+    }
+    if (!line.trim()) {
+      nodes.push(<div key={`sp-${i}`} className="h-1.5" />);
+      continue;
+    }
+    const heading = line.match(/^(#{1,4})\s+(.+)$/);
+    if (heading) {
+      const lvl = heading[1].length;
+      const cls =
+        lvl === 1
+          ? 'text-base font-semibold text-zinc-100 mt-1'
+          : lvl === 2
+          ? 'text-sm font-semibold text-zinc-100 mt-1'
+          : 'text-xs font-semibold text-zinc-200 mt-1';
+      nodes.push(
+        <p key={`h-${i}`} className={cls}>
+          {renderInlineMarkdown(heading[2])}
+        </p>
+      );
+      continue;
+    }
+    const bullet = line.match(/^\s*[-*]\s+(.+)$/);
+    if (bullet) {
+      nodes.push(
+        <div key={`li-${i}`} className="flex items-start gap-2 pl-2 text-xs text-zinc-300">
+          <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-zinc-500" />
+          <span>{renderInlineMarkdown(bullet[1])}</span>
+        </div>
+      );
+      continue;
+    }
+    nodes.push(
+      <p key={`p-${i}`} className="text-xs leading-relaxed text-zinc-300">
+        {renderInlineMarkdown(line)}
+      </p>
+    );
+  }
+  if (inCode && codeLines.length > 0) {
+    nodes.push(
+      <pre
+        key="code-tail"
+        className="my-2 overflow-x-auto rounded-lg border border-white/[0.08] bg-[#060608] p-3 font-mono text-[11px] text-zinc-200"
+      >
+        {codeLines.join('\n')}
+      </pre>
+    );
+  }
+  if (nodes.length === 0) {
+    return <p className="text-xs italic text-zinc-500">Empty markdown cell (double-click to edit)</p>;
+  }
+  return <div className="space-y-1">{nodes}</div>;
+}
+
+function OutputItem({ output }: { output: NotebookOutput }) {
+  if (output.output_type === 'stream') {
+    const text = normalizeLines(output.text);
+    const isErr = output.name === 'stderr';
+    return (
+      <pre
+        className={`overflow-x-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed ${
+          isErr ? 'text-amber-300/90' : 'text-zinc-200'
+        }`}
+      >
+        {stripAnsi(text)}
+      </pre>
+    );
+  }
+
+  if (output.output_type === 'error') {
+    const trace = (output.traceback || []).map((t) => stripAnsi(t)).join('\n');
+    return (
+      <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 font-mono text-[11px] text-rose-200">
+        <div className="font-semibold">
+          {output.ename || 'Error'}
+          {output.evalue ? `: ${stripAnsi(output.evalue)}` : ''}
+        </div>
+        {trace && (
+          <pre className="mt-1.5 overflow-x-auto whitespace-pre-wrap break-words text-[10px] leading-relaxed text-rose-300/90">
+            {trace}
+          </pre>
+        )}
+      </div>
+    );
+  }
+
+  const data = output.data || {};
+  const png = normalizeLines(data['image/png']).trim();
+  const jpeg = normalizeLines(data['image/jpeg']).trim();
+  const svg = normalizeLines(data['image/svg+xml']).trim();
+  const html = normalizeLines(data['text/html']).trim();
+  const plain = normalizeLines(data['text/plain']);
+
+  return (
+    <div className="space-y-2">
+      {png && (
+        <div className="inline-block max-w-full overflow-auto rounded-lg border border-white/10 bg-white p-2">
+          <img
+            src={`data:image/png;base64,${png.replace(/\s+/g, '')}`}
+            alt="Notebook output plot"
+            className="max-h-[420px] max-w-full object-contain"
+          />
+        </div>
+      )}
+      {jpeg && (
+        <div className="inline-block max-w-full overflow-auto rounded-lg border border-white/10 bg-white p-2">
+          <img
+            src={`data:image/jpeg;base64,${jpeg.replace(/\s+/g, '')}`}
+            alt="Notebook output image"
+            className="max-h-[420px] max-w-full object-contain"
+          />
+        </div>
+      )}
+      {svg && (
+        <div className="inline-block max-w-full overflow-auto rounded-lg border border-white/10 bg-white p-2">
+          <img
+            src={`data:image/svg+xml;utf8,${encodeURIComponent(svg)}`}
+            alt="Notebook SVG output"
+            className="max-h-[420px] max-w-full object-contain"
+          />
+        </div>
+      )}
+      {html && (
+        <iframe
+          sandbox=""
+          title="Notebook HTML output"
+          srcDoc={`<!doctype html><html><head><style>body{margin:0;padding:8px;background:#0b0b0e;color:#e4e4e7;font:12px/1.45 system-ui,sans-serif;}table{border-collapse:collapse;font-size:11px;}th,td{border:1px solid rgba(255,255,255,0.14);padding:4px 8px;text-align:left;}th{background:#18181b;}</style></head><body>${html}</body></html>`}
+          className="h-56 w-full rounded-lg border border-white/[0.08] bg-[#0b0b0e]"
+        />
+      )}
+      {plain && !html && !png && !jpeg && !svg && (
+        <pre className="overflow-x-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-sky-200">
+          {stripAnsi(plain)}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+export function NotebookWorkspace({
+  notebook,
+  onChangeNotebook,
+  title = 'notebook.ipynb',
+  sessionPath = 'dayos.ipynb',
+  dayosFile = null,
+  onDayosSaved,
+  compact = false,
+  onRuntimeChange,
+  extraToolbarActions,
+}: NotebookWorkspaceProps) {
+  const [status, setStatus] = useState<ColabStatus | null>(null);
+  const [specs, setSpecs] = useState<ColabRuntimeSpec[]>([]);
+  const [tier, setTier] = useState('');
+  const [runtimes, setRuntimes] = useState<ColabRuntime[]>([]);
+  const [selectedRuntimeId, setSelectedRuntimeId] = useState('');
+  const [selectedSpecKey, setSelectedSpecKey] = useState('VARIANT_CPU|NONE|SHAPE_STANDARD');
+  const [includeDriveFile, setIncludeDriveFile] = useState(true);
+  const [loadingColab, setLoadingColab] = useState(true);
+  const [connectingOAuth, setConnectingOAuth] = useState(false);
+  const [startingRuntime, setStartingRuntime] = useState(false);
+  const [kernelBusyCellId, setKernelBusyCellId] = useState<string | null>(null);
+  const [runningAll, setRunningAll] = useState(false);
+  const [stdinPrompt, setStdinPrompt] = useState<{
+    cellId: string;
+    prompt: string;
+    password: boolean;
+  } | null>(null);
+  const [stdinInput, setStdinInput] = useState('');
+  const [editingMarkdown, setEditingMarkdown] = useState<Record<string, boolean>>({});
+  const [savingDayos, setSavingDayos] = useState(false);
+  const [savingDrive, setSavingDrive] = useState(false);
+  const [driveUrl, setDriveUrl] = useState('');
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+
+  const notebookRef = useRef(notebook);
+  notebookRef.current = notebook;
+  const abortRef = useRef<AbortController | null>(null);
+  const stopAllRef = useRef(false);
+
+  const activeRuntime = runtimes.find((r) => r.id === selectedRuntimeId) || null;
+
+  useEffect(() => {
+    onRuntimeChange?.(activeRuntime, status);
+  }, [activeRuntime, status, onRuntimeChange]);
+
+  const loadColabState = useCallback(async () => {
+    setLoadingColab(true);
+    try {
+      const st = await api.get<ColabStatus>(`${COLAB_API}/status`);
+      setStatus(st);
+      if (st.configured && st.connected) {
+        const [rtRes, spRes] = await Promise.all([
+          api.get<{ runtimes: ColabRuntime[] }>(`${COLAB_API}/runtimes`).catch(() => ({
+            runtimes: [] as ColabRuntime[],
+          })),
+          api
+            .get<{ specs: ColabRuntimeSpec[]; tier: string }>(`${COLAB_API}/specs`)
+            .catch(() => ({ specs: [] as ColabRuntimeSpec[], tier: '' })),
+        ]);
+        setRuntimes(rtRes.runtimes);
+        setSpecs(spRes.specs);
+        setTier(spRes.tier || '');
+        setSelectedRuntimeId((prev) =>
+          rtRes.runtimes.some((r) => r.id === prev) ? prev : rtRes.runtimes[0]?.id || ''
+        );
+        const firstEligible = spRes.specs.find((s) => s.eligible);
+        if (firstEligible) {
+          setSelectedSpecKey(
+            `${firstEligible.variant}|${firstEligible.accelerator}|${firstEligible.shape}`
+          );
+        }
+      } else {
+        setRuntimes([]);
+        setSpecs([]);
+        setSelectedRuntimeId('');
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not check Google Colab status.');
+    } finally {
+      setLoadingColab(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadColabState();
+  }, [loadColabState]);
+
+  async function startOAuth() {
+    setConnectingOAuth(true);
+    setError('');
+    try {
+      const { url } = await api.post<{ url: string }>(`${COLAB_API}/connect`, {
+        includeDriveFile,
+      });
+      window.location.assign(url);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not start Google Colab sign-in.');
+      setConnectingOAuth(false);
+    }
+  }
+
+  async function disconnectColab() {
+    setError('');
+    try {
+      await api.post(`${COLAB_API}/disconnect`);
+      setStatus((prev) => (prev ? { ...prev, connected: false, email: '' } : prev));
+      setRuntimes([]);
+      setSpecs([]);
+      setSelectedRuntimeId('');
+      setNotice('Google Colab disconnected.');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not disconnect Google Colab.');
+    }
+  }
+
+  async function startRuntime() {
+    const [variant, accelerator, shape] = selectedSpecKey.split('|');
+    setStartingRuntime(true);
+    setError('');
+    setNotice('');
+    try {
+      const { runtime } = await api.post<{ runtime: ColabRuntime }>(`${COLAB_API}/runtimes`, {
+        variant: variant || 'VARIANT_CPU',
+        accelerator: accelerator || 'NONE',
+        shape: shape || 'SHAPE_STANDARD',
+      });
+      setRuntimes((prev) => [runtime, ...prev.filter((r) => r.id !== runtime.id)]);
+      setSelectedRuntimeId(runtime.id);
+      setNotice(
+        `Colab runtime ready (${runtime.accelerator === 'NONE' ? 'CPU' : runtime.accelerator}).`
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to start Colab runtime.');
+    } finally {
+      setStartingRuntime(false);
+    }
+  }
+
+  async function stopRuntime() {
+    if (!selectedRuntimeId) return;
+    setError('');
+    try {
+      await api.del(`${COLAB_API}/runtimes/${encodeURIComponent(selectedRuntimeId)}`);
+      const next = runtimes.filter((r) => r.id !== selectedRuntimeId);
+      setRuntimes(next);
+      setSelectedRuntimeId(next[0]?.id || '');
+      setNotice('Colab runtime terminated.');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to stop runtime.');
+    }
+  }
+
+  async function interruptKernel() {
+    if (!selectedRuntimeId) return;
+    stopAllRef.current = true;
+    setError('');
+    try {
+      await api.post(`${COLAB_API}/runtimes/${encodeURIComponent(selectedRuntimeId)}/interrupt`, {
+        sessionPath,
+      });
+      setNotice('Interrupt signal sent to kernel.');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not interrupt kernel.');
+    }
+  }
+
+  async function restartKernel() {
+    if (!selectedRuntimeId) return;
+    stopAllRef.current = true;
+    abortRef.current?.abort();
+    setError('');
+    try {
+      await api.post(`${COLAB_API}/runtimes/${encodeURIComponent(selectedRuntimeId)}/restart`, {
+        sessionPath,
+      });
+      setKernelBusyCellId(null);
+      setStdinPrompt(null);
+      setNotice('Kernel restarted.');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not restart kernel.');
+    }
+  }
+
+  async function submitStdin(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedRuntimeId || !stdinPrompt) return;
+    const val = stdinInput;
+    setStdinInput('');
+    setStdinPrompt(null);
+    try {
+      await api.post(`${COLAB_API}/runtimes/${encodeURIComponent(selectedRuntimeId)}/stdin`, {
+        value: val,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to send input.');
+    }
+  }
+
+  function updateCells(updater: (cells: NotebookCell[]) => NotebookCell[]) {
+    const cur = notebookRef.current;
+    const next = { ...cur, cells: updater(cur.cells) };
+    notebookRef.current = next;
+    onChangeNotebook(next);
+  }
+
+  function appendCellOutput(cellId: string, updater: (outputs: NotebookOutput[]) => NotebookOutput[]) {
+    updateCells((cells) =>
+      cells.map((c) => (c.id === cellId ? { ...c, outputs: updater(c.outputs) } : c))
+    );
+  }
+
+  async function runSingleCell(cellId: string): Promise<boolean> {
+    if (!selectedRuntimeId) {
+      setError('Start or select a Colab runtime first.');
+      return false;
+    }
+    if (kernelBusyCellId) {
+      setError('Another cell is currently running.');
+      return false;
+    }
+    const target = notebookRef.current.cells.find((c) => c.id === cellId);
+    if (!target || target.cell_type !== 'code') return true;
+
+    setError('');
+    setNotice('');
+    setKernelBusyCellId(cellId);
+    setStdinPrompt(null);
+    updateCells((cells) =>
+      cells.map((c) => (c.id === cellId ? { ...c, outputs: [], execution_count: null } : c))
+    );
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    let hadError = false;
+
+    const handleEvent = (evt: ColabStreamEvent) => {
+      if (evt.type === 'stream') {
+        appendCellOutput(cellId, (outs) => {
+          const last = outs[outs.length - 1];
+          if (last && last.output_type === 'stream' && last.name === evt.name) {
+            return [
+              ...outs.slice(0, -1),
+              { ...last, text: `${normalizeLines(last.text)}${evt.text}` },
+            ];
+          }
+          return [...outs, { output_type: 'stream', name: evt.name, text: evt.text }];
+        });
+      } else if (evt.type === 'execute_result') {
+        appendCellOutput(cellId, (outs) => [
+          ...outs,
+          {
+            output_type: 'execute_result',
+            execution_count: evt.executionCount,
+            data: evt.data as Record<string, string | string[]>,
+            metadata: evt.metadata,
+          },
+        ]);
+      } else if (evt.type === 'display_data' || evt.type === 'update_display_data') {
+        appendCellOutput(cellId, (outs) => [
+          ...outs,
+          {
+            output_type: 'display_data',
+            data: evt.data as Record<string, string | string[]>,
+            metadata: evt.metadata,
+          },
+        ]);
+      } else if (evt.type === 'clear_output') {
+        appendCellOutput(cellId, () => []);
+      } else if (evt.type === 'error') {
+        hadError = true;
+        appendCellOutput(cellId, (outs) => [
+          ...outs,
+          {
+            output_type: 'error',
+            ename: evt.ename,
+            evalue: evt.evalue,
+            traceback: evt.traceback,
+          },
+        ]);
+      } else if (evt.type === 'stdin_request') {
+        setStdinPrompt({ cellId, prompt: evt.prompt, password: evt.password });
+      } else if (evt.type === 'done') {
+        if (evt.status === 'error') hadError = true;
+        if (evt.executionCount !== null && evt.executionCount !== undefined) {
+          updateCells((cells) =>
+            cells.map((c) =>
+              c.id === cellId ? { ...c, execution_count: evt.executionCount } : c
+            )
+          );
+        }
+      }
+    };
+
+    try {
+      await executeColabCell(
+        selectedRuntimeId,
+        { code: target.source, sessionPath },
+        handleEvent,
+        controller.signal
+      );
+      return !hadError;
+    } catch (e) {
+      if ((e as Error)?.name !== 'AbortError') {
+        setError(e instanceof Error ? e.message : 'Cell execution failed.');
+      }
+      return false;
+    } finally {
+      abortRef.current = null;
+      setKernelBusyCellId(null);
+      setStdinPrompt(null);
+    }
+  }
+
+  async function runAllCells() {
+    if (!selectedRuntimeId) {
+      setError('Start or select a Colab runtime first.');
+      return;
+    }
+    stopAllRef.current = false;
+    setRunningAll(true);
+    const codeCellIds = notebookRef.current.cells
+      .filter((c) => c.cell_type === 'code')
+      .map((c) => c.id);
+    for (const cid of codeCellIds) {
+      if (stopAllRef.current) break;
+      const ok = await runSingleCell(cid);
+      if (!ok) break;
+    }
+    setRunningAll(false);
+  }
+
+  function addCell(cellType: 'code' | 'markdown', afterIndex?: number) {
+    const newCell: NotebookCell = {
+      id: makeCellId(),
+      cell_type: cellType,
+      source: cellType === 'markdown' ? '### Notes' : '',
+      execution_count: null,
+      outputs: [],
+      metadata: {},
+    };
+    updateCells((cells) => {
+      if (afterIndex === undefined || afterIndex < 0 || afterIndex >= cells.length) {
+        return [...cells, newCell];
+      }
+      return [...cells.slice(0, afterIndex + 1), newCell, ...cells.slice(afterIndex + 1)];
+    });
+    if (cellType === 'markdown') {
+      setEditingMarkdown((prev) => ({ ...prev, [newCell.id]: true }));
+    }
+  }
+
+  function moveCell(index: number, delta: -1 | 1) {
+    updateCells((cells) => {
+      const target = index + delta;
+      if (target < 0 || target >= cells.length) return cells;
+      const copy = [...cells];
+      [copy[index], copy[target]] = [copy[target], copy[index]];
+      return copy;
+    });
+  }
+
+  function clearAllOutputs() {
+    updateCells((cells) =>
+      cells.map((c) => ({ ...c, execution_count: null, outputs: [] }))
+    );
+  }
+
+  async function saveToDayosFile() {
+    if (!dayosFile) return;
+    setSavingDayos(true);
+    setError('');
+    setNotice('');
+    try {
+      await api.put(`/api/files/${dayosFile.id}/content`, {
+        content: serializeIpynb(notebookRef.current),
+      });
+      setNotice(`Saved ${dayosFile.original_name} to DayOS.`);
+      onDayosSaved?.();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not save notebook to DayOS.');
+    } finally {
+      setSavingDayos(false);
+    }
+  }
+
+  async function saveToGoogleDrive() {
+    setSavingDrive(true);
+    setError('');
+    setNotice('');
+    try {
+      const saved = await api.post<{ id: string; name: string; colabUrl: string }>(
+        `${COLAB_API}/drive/notebooks`,
+        {
+          name: title.endsWith('.ipynb') ? title : `${title}.ipynb`,
+          notebook: JSON.parse(serializeIpynb(notebookRef.current)),
+        }
+      );
+      setDriveUrl(saved.colabUrl);
+      setNotice(`Saved "${saved.name}" to your Google Drive.`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not save notebook to Google Drive.');
+    } finally {
+      setSavingDrive(false);
+    }
+  }
+
+  function downloadIpynb() {
+    const blob = new Blob([serializeIpynb(notebookRef.current)], {
+      type: 'application/x-ipynb+json',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = title.toLowerCase().endsWith('.ipynb') ? title : `${title}.ipynb`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  return (
+    <div className="space-y-3">
+      {/* Runtime Control Strip */}
+      <div className="rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-3">
+        {loadingColab ? (
+          <div className="flex items-center gap-2 text-xs text-zinc-400">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            Checking Google Colab connection...
+          </div>
+        ) : !status?.configured ? (
+          <div className="flex items-start gap-2.5 text-xs text-amber-200">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+            <div>
+              <p className="font-semibold">Google Colab OAuth is not configured on this server.</p>
+              <p className="mt-0.5 text-[11px] text-zinc-400">
+                Set <code>GOOGLE_CLIENT_ID</code>, <code>GOOGLE_CLIENT_SECRET</code>,{' '}
+                <code>GOOGLE_TOKEN_ENCRYPTION_KEY</code>, and <code>GOOGLE_COLAB_REDIRECT_URI</code>{' '}
+                in your environment.
+              </p>
+            </div>
+          </div>
+        ) : !status.connected ? (
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 text-xs font-semibold text-zinc-100">
+                <Terminal className="h-4 w-4 text-sky-300" />
+                Connect Google Colab to run cells on cloud CPU/GPU
+              </div>
+              <label className="flex cursor-pointer items-center gap-2 text-[11px] text-zinc-400">
+                <input
+                  type="checkbox"
+                  checked={includeDriveFile}
+                  onChange={(e) => setIncludeDriveFile(e.target.checked)}
+                />
+                Allow saving &amp; opening DayOS notebooks in Google Drive (<code>drive.file</code>)
+              </label>
+              {status.redirectUri && (
+                <p className="font-mono text-[10px] text-zinc-500">
+                  Authorized callback: {status.redirectUri}
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={startOAuth}
+              disabled={connectingOAuth}
+              className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-zinc-100 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-white disabled:opacity-50"
+            >
+              {connectingOAuth && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              Connect Google Colab
+            </button>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] text-emerald-300">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                  Colab Linked
+                </span>
+                <span className="font-mono text-[11px] text-zinc-300">{status.email}</span>
+                {tier && (
+                  <span className="rounded border border-white/[0.1] bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
+                    {tier.replace('SUBSCRIPTION_TIER_', '')}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={loadColabState}
+                  title="Refresh runtimes"
+                  className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-[#111115] px-2 py-1 text-[11px] text-zinc-300 hover:border-white/20"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  Refresh
+                </button>
+                {!compact && (
+                  <button
+                    type="button"
+                    onClick={disconnectColab}
+                    className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-[#111115] px-2 py-1 text-[11px] text-zinc-400 hover:border-rose-500/40 hover:text-rose-300"
+                  >
+                    <LogOut className="h-3 w-3" />
+                    Disconnect
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {runtimes.length > 0 && (
+                <select
+                  aria-label="Active Colab runtime"
+                  value={selectedRuntimeId}
+                  onChange={(e) => setSelectedRuntimeId(e.target.value)}
+                  className="rounded-lg border border-white/[0.1] bg-[#111115] px-2.5 py-1.5 font-mono text-[11px] text-zinc-200 outline-none focus:border-white/25"
+                >
+                  {runtimes.map((rt) => (
+                    <option key={rt.id} value={rt.id}>
+                      Active: {rt.accelerator === 'NONE' ? 'CPU' : rt.accelerator} ·{' '}
+                      {rt.shape === 'SHAPE_HIGHMEM' ? 'High-RAM' : 'Standard'} ({rt.id.slice(0, 8)})
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <select
+                aria-label="Hardware spec"
+                value={selectedSpecKey}
+                onChange={(e) => setSelectedSpecKey(e.target.value)}
+                disabled={startingRuntime}
+                className="rounded-lg border border-white/[0.1] bg-[#111115] px-2.5 py-1.5 text-[11px] text-zinc-200 outline-none focus:border-white/25"
+              >
+                {specs.length > 0 ? (
+                  specs.map((sp) => {
+                    const key = `${sp.variant}|${sp.accelerator}|${sp.shape}`;
+                    return (
+                      <option key={key} value={key} disabled={!sp.eligible}>
+                        {sp.label}
+                        {!sp.eligible ? ' (Upgrade required)' : ''}
+                      </option>
+                    );
+                  })
+                ) : (
+                  <option value="VARIANT_CPU|NONE|SHAPE_STANDARD">CPU</option>
+                )}
+              </select>
+
+              <button
+                type="button"
+                onClick={startRuntime}
+                disabled={startingRuntime}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/35 bg-sky-500/15 px-3 py-1.5 text-[11px] font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
+              >
+                {startingRuntime ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Cpu className="h-3.5 w-3.5" />
+                )}
+                {startingRuntime ? 'Assigning VM...' : runtimes.length > 0 ? 'New Runtime' : 'Start Runtime'}
+              </button>
+
+              {activeRuntime && (
+                <>
+                  <button
+                    type="button"
+                    onClick={interruptKernel}
+                    disabled={!kernelBusyCellId}
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200 hover:bg-amber-500/20 disabled:opacity-40"
+                  >
+                    <Square className="h-3 w-3" />
+                    Interrupt
+                  </button>
+                  <button
+                    type="button"
+                    onClick={restartKernel}
+                    className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-[#111115] px-2.5 py-1.5 text-[11px] text-zinc-300 hover:border-white/25"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    Restart
+                  </button>
+                  <button
+                    type="button"
+                    onClick={stopRuntime}
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-200 hover:bg-rose-500/20"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    Stop VM
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {notice && (
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+          <span className="flex items-center gap-2">
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+            {notice}
+          </span>
+          {driveUrl && (
+            <a
+              href={driveUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex shrink-0 items-center gap-1 font-medium text-sky-300 hover:underline"
+            >
+              <ExternalLink className="h-3 w-3" />
+              Open in Colab
+            </a>
+          )}
+        </div>
+      )}
+
+      {error && (
+        <div role="alert" className="flex items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span className="break-words">{error}</span>
+        </div>
+      )}
+
+      {/* Notebook Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-[#0b0b0e] px-3 py-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={runAllCells}
+            disabled={!activeRuntime || Boolean(kernelBusyCellId) || runningAll}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1.5 text-[11px] font-semibold text-zinc-950 hover:bg-white disabled:opacity-40"
+          >
+            {runningAll ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />}
+            Run All
+          </button>
+          <button
+            type="button"
+            onClick={() => addCell('code')}
+            className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-[#111115] px-2.5 py-1.5 text-[11px] text-zinc-200 hover:border-white/25"
+          >
+            <Plus className="h-3 w-3" />
+            Code
+          </button>
+          <button
+            type="button"
+            onClick={() => addCell('markdown')}
+            className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-[#111115] px-2.5 py-1.5 text-[11px] text-zinc-200 hover:border-white/25"
+          >
+            <FileText className="h-3 w-3" />
+            Markdown
+          </button>
+          <button
+            type="button"
+            onClick={clearAllOutputs}
+            className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-[#111115] px-2.5 py-1.5 text-[11px] text-zinc-400 hover:text-zinc-200"
+          >
+            <Eraser className="h-3 w-3" />
+            Clear Outputs
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {dayosFile && (
+            <button
+              type="button"
+              onClick={saveToDayosFile}
+              disabled={savingDayos}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-medium text-emerald-200 hover:bg-emerald-500/20 disabled:opacity-50"
+            >
+              {savingDayos ? <Loader2 className="h-3 w-3 animate-spin" /> : <Save className="h-3 w-3" />}
+              Save to DayOS
+            </button>
+          )}
+          {status?.connected && status.driveFileEnabled && (
+            <button
+              type="button"
+              onClick={saveToGoogleDrive}
+              disabled={savingDrive}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1.5 text-[11px] font-medium text-sky-200 hover:bg-sky-500/20 disabled:opacity-50"
+            >
+              {savingDrive ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <HardDriveUpload className="h-3 w-3" />
+              )}
+              Save to Drive
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={downloadIpynb}
+            className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-[#111115] px-2.5 py-1.5 text-[11px] text-zinc-300 hover:border-white/25"
+          >
+            <Download className="h-3 w-3" />
+            .ipynb
+          </button>
+          {extraToolbarActions}
+        </div>
+      </div>
+
+      {/* Notebook Cells */}
+      <div className="space-y-3">
+        {notebook.cells.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-white/[0.1] bg-[#0b0b0e] py-10 text-center text-xs text-zinc-500">
+            This notebook has no cells yet. Click <strong>+ Code</strong> or <strong>+ Markdown</strong> above.
+          </div>
+        ) : (
+          notebook.cells.map((cell, idx) => {
+            const isRunning = kernelBusyCellId === cell.id;
+            const isMdEdit = Boolean(editingMarkdown[cell.id]);
+            const lineCount = Math.max(2, Math.min(22, cell.source.split('\n').length));
+
+            return (
+              <div
+                key={cell.id}
+                className={`rounded-xl border transition ${
+                  isRunning
+                    ? 'border-sky-400/50 bg-[#0d1016]'
+                    : 'border-white/[0.08] bg-[#0b0b0e]'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-3 py-1.5">
+                  <div className="flex items-center gap-2">
+                    {cell.cell_type === 'code' ? (
+                      <button
+                        type="button"
+                        onClick={() => runSingleCell(cell.id)}
+                        disabled={!activeRuntime || (Boolean(kernelBusyCellId) && !isRunning)}
+                        title="Run cell (Shift+Enter)"
+                        className="inline-flex items-center gap-1.5 rounded-md border border-white/[0.1] bg-[#141419] px-2 py-1 font-mono text-[11px] text-zinc-200 hover:border-sky-400/50 hover:text-sky-200 disabled:opacity-40"
+                      >
+                        {isRunning ? (
+                          <Loader2 className="h-3 w-3 animate-spin text-sky-300" />
+                        ) : (
+                          <Play className="h-3 w-3 text-emerald-300" />
+                        )}
+                        <span>
+                          [{isRunning ? '*' : cell.execution_count ?? ' '}]
+                        </span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditingMarkdown((prev) => ({
+                            ...prev,
+                            [cell.id]: !prev[cell.id],
+                          }))
+                        }
+                        className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-[#141419] px-2 py-1 font-mono text-[10px] text-zinc-400 hover:text-zinc-200"
+                      >
+                        <FileText className="h-3 w-3" />
+                        {isMdEdit ? 'Preview MD' : 'Edit MD'}
+                      </button>
+                    )}
+                    <span className="font-mono text-[10px] uppercase text-zinc-600">
+                      {cell.cell_type}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => addCell('code', idx)}
+                      title="Insert code cell below"
+                      className="rounded p-1 text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200"
+                    >
+                      <Code2 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => moveCell(idx, -1)}
+                      disabled={idx === 0}
+                      title="Move up"
+                      className="rounded p-1 text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200 disabled:opacity-30"
+                    >
+                      <ArrowUp className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => moveCell(idx, 1)}
+                      disabled={idx === notebook.cells.length - 1}
+                      title="Move down"
+                      className="rounded p-1 text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200 disabled:opacity-30"
+                    >
+                      <ArrowDown className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateCells((cells) => cells.filter((c) => c.id !== cell.id))
+                      }
+                      title="Delete cell"
+                      className="rounded p-1 text-zinc-500 hover:bg-white/[0.06] hover:text-rose-400"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {cell.cell_type === 'code' ? (
+                  <div className="p-2.5">
+                    <textarea
+                      aria-label={`Code cell ${idx + 1}`}
+                      value={cell.source}
+                      rows={lineCount}
+                      spellCheck={false}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        updateCells((cells) =>
+                          cells.map((c) => (c.id === cell.id ? { ...c, source: val } : c))
+                        );
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && e.shiftKey) {
+                          e.preventDefault();
+                          runSingleCell(cell.id);
+                        } else if (e.key === 'Tab') {
+                          e.preventDefault();
+                          const el = e.currentTarget;
+                          const start = el.selectionStart;
+                          const end = el.selectionEnd;
+                          const nextVal =
+                            cell.source.slice(0, start) + '  ' + cell.source.slice(end);
+                          updateCells((cells) =>
+                            cells.map((c) => (c.id === cell.id ? { ...c, source: nextVal } : c))
+                          );
+                          requestAnimationFrame(() => {
+                            el.selectionStart = el.selectionEnd = start + 2;
+                          });
+                        }
+                      }}
+                      placeholder="# Write Python code (Shift+Enter to run on Colab)..."
+                      className="w-full resize-y rounded-lg border border-white/[0.07] bg-[#060608] p-3 font-mono text-xs leading-relaxed text-zinc-100 outline-none focus:border-sky-400/40"
+                    />
+                  </div>
+                ) : isMdEdit ? (
+                  <div className="p-2.5">
+                    <textarea
+                      aria-label={`Markdown cell ${idx + 1}`}
+                      value={cell.source}
+                      rows={Math.max(3, lineCount)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        updateCells((cells) =>
+                          cells.map((c) => (c.id === cell.id ? { ...c, source: val } : c))
+                        );
+                      }}
+                      className="w-full resize-y rounded-lg border border-white/[0.07] bg-[#060608] p-3 font-mono text-xs leading-relaxed text-zinc-200 outline-none focus:border-white/25"
+                    />
+                  </div>
+                ) : (
+                  <div
+                    onDoubleClick={() =>
+                      setEditingMarkdown((prev) => ({ ...prev, [cell.id]: true }))
+                    }
+                    className="cursor-text px-4 py-3"
+                  >
+                    <SafeMarkdownBlock source={cell.source} />
+                  </div>
+                )}
+
+                {stdinPrompt && stdinPrompt.cellId === cell.id && (
+                  <form
+                    onSubmit={submitStdin}
+                    className="mx-3 mb-3 flex items-center gap-2 rounded-lg border border-sky-500/30 bg-sky-500/10 p-2"
+                  >
+                    <span className="font-mono text-[11px] text-sky-200">
+                      {stdinPrompt.prompt || 'Input:'}
+                    </span>
+                    <input
+                      autoFocus
+                      type={stdinPrompt.password ? 'password' : 'text'}
+                      value={stdinInput}
+                      onChange={(e) => setStdinInput(e.target.value)}
+                      placeholder="Type input and press Enter..."
+                      className="flex-1 rounded border border-white/[0.12] bg-[#060608] px-2.5 py-1 font-mono text-xs text-zinc-100 outline-none"
+                    />
+                    <button
+                      type="submit"
+                      className="rounded bg-zinc-100 px-2.5 py-1 text-[11px] font-semibold text-zinc-950"
+                    >
+                      Send
+                    </button>
+                  </form>
+                )}
+
+                {cell.cell_type === 'code' && cell.outputs.length > 0 && (
+                  <div className="space-y-2 border-t border-white/[0.06] bg-[#060608]/80 px-3.5 py-3">
+                    {cell.outputs.map((out, oi) => (
+                      <OutputItem key={`${cell.id}-out-${oi}`} output={out} />
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}

@@ -2685,7 +2685,14 @@ export function AssignmentsPage({
       </Modal>
 
       {/* Modal: File Preview */}
-      <FilePreviewModal file={previewFile} onClose={() => setPreviewFile(null)} />
+      <FilePreviewModal
+        file={previewFile}
+        onClose={() => setPreviewFile(null)}
+        onFileUpdated={() => {
+          load();
+          onDataChanged();
+        }}
+      />
 
       {/* Modal: Themed Delete Confirmation */}
       <Modal

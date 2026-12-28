@@ -38,9 +38,15 @@ const RESOURCES = {
 class ClassroomError extends Error {
   constructor(message, status = 400) { super(message); this.status = status; }
 }
-const digest = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
-const same = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length &&
-  crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+import {
+  digest,
+  same,
+  encryptTokens as sharedEncryptTokens,
+  decryptTokens as sharedDecryptTokens,
+  validateOAuthAppAndRedirect,
+  createPkceChallenge,
+  buildGoogleAuthUrl,
+} from './google-oauth.mjs';
 
 export function classroomConfig() {
   const config = {
@@ -50,33 +56,20 @@ export function classroomConfig() {
     timeZone: process.env.CLASSROOM_TIME_ZONE || 'Asia/Kolkata',
   };
   if (!config.clientId || !config.clientSecret || !config.redirectUri || !config.appUrl || config.key.length !== 32) return null;
+  if (!validateOAuthAppAndRedirect({ redirectUri: config.redirectUri, appUrl: config.appUrl, expectedCallbackPath: `${COOKIE_PATH}/callback` })) return null;
   try {
-    for (const value of [config.redirectUri, config.appUrl]) {
-      const url = new URL(value);
-      if (url.username || url.password || url.hash || url.search) return null;
-      if (url.protocol !== 'https:' && !(process.env.NODE_ENV !== 'production' && url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))) return null;
-    }
-    if (new URL(config.redirectUri).pathname !== `${COOKIE_PATH}/callback`) return null;
     new Intl.DateTimeFormat('en', { timeZone: config.timeZone }).format();
   } catch { return null; }
   return config;
 }
 
 export function encryptTokens(tokens, userId, key) {
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  cipher.setAAD(Buffer.from(`dayos-classroom:${userId}`));
-  const body = Buffer.concat([cipher.update(JSON.stringify(tokens), 'utf8'), cipher.final()]);
-  return [iv, cipher.getAuthTag(), body].map((part) => part.toString('base64url')).join('.');
+  return sharedEncryptTokens(tokens, userId, key, 'dayos-classroom');
 }
 
 export function decryptTokens(value, userId, key) {
   try {
-    const [iv, tag, body] = value.split('.').map((part) => Buffer.from(part, 'base64url'));
-    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
-    decipher.setAAD(Buffer.from(`dayos-classroom:${userId}`));
-    decipher.setAuthTag(tag);
-    return JSON.parse(Buffer.concat([decipher.update(body), decipher.final()]).toString('utf8'));
+    return sharedDecryptTokens(value, userId, key, 'dayos-classroom');
   } catch { throw new ClassroomError('Reconnect Google Classroom to renew this connection.', 409); }
 }
 
@@ -256,9 +249,7 @@ export function createClassroomRouter({ fetchImpl = globalThis.fetch } = {}) {
   });
   router.post('/connect', async (req, res) => {
     const config = configRequired();
-    const state = crypto.randomBytes(32).toString('base64url');
-    const browserToken = crypto.randomBytes(32).toString('base64url');
-    const verifier = crypto.randomBytes(48).toString('base64url');
+    const { state, browserToken, verifier, challenge } = createPkceChallenge();
     const scopes = [
       ...BASE_SCOPES,
       ...(req.body?.includeDrive === true ? [DRIVE_SCOPE] : []),
@@ -268,12 +259,7 @@ export function createClassroomRouter({ fetchImpl = globalThis.fetch } = {}) {
     await runSql(`INSERT INTO classroom_oauth_states (state_hash, user_id, browser_hash, verifier, requested_scopes, expires_at) VALUES (?, ?, ?, ?, ?, ?)`,
       [digest(state), req.user.id, digest(browserToken), verifier, scopes.join(' '), Date.now() + 10 * 60 * 1000]);
     res.cookie(COOKIE, browserToken, { httpOnly: true, secure: new URL(config.redirectUri).protocol === 'https:', sameSite: 'lax', path: COOKIE_PATH, maxAge: 10 * 60 * 1000 });
-    const url = new URL('https://accounts.google.com/o/oauth2/v2/auth');
-    const params = { client_id: config.clientId, redirect_uri: config.redirectUri, response_type: 'code', access_type: 'offline',
-      prompt: 'consent', include_granted_scopes: 'true', scope: scopes.join(' '), state,
-      code_challenge: crypto.createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256' };
-    for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
-    res.json({ url: url.href });
+    res.json({ url: buildGoogleAuthUrl({ clientId: config.clientId, redirectUri: config.redirectUri, scopes, state, challenge }) });
   });
   router.get('/callback', async (req, res) => {
     const config = configRequired();
@@ -447,7 +433,19 @@ export function createClassroomRouter({ fetchImpl = globalThis.fetch } = {}) {
     const response = format
       ? await google(userId, `files/${id}/export`, { mimeType: format[0] }, true, true)
       : await google(userId, `files/${id}`, { alt: 'media', supportsAllDrives: true }, true, true);
-    return { title: `${metadata.name || 'Classroom file'}${format?.[1] || ''}`, mime: format?.[0] || metadata.mimeType || 'application/octet-stream', bytes: await readLimitedBody(response) };
+    const isColabMime =
+      metadata.mimeType === 'application/vnd.google.colaboratory' ||
+      metadata.mimeType === 'application/vnd.google.colab';
+    let title = `${metadata.name || (isColabMime ? 'Classroom notebook' : 'Classroom file')}${format?.[1] || ''}`;
+    if (isColabMime && !title.toLowerCase().endsWith('.ipynb')) {
+      title = `${title}.ipynb`;
+    }
+    const mime =
+      format?.[0] ||
+      (isColabMime || title.toLowerCase().endsWith('.ipynb')
+        ? 'application/x-ipynb+json'
+        : metadata.mimeType || 'application/octet-stream');
+    return { title, mime, bytes: await readLimitedBody(response) };
   }
 
   router.post('/import', async (req, res) => exclusive(req.user.id, async () => {

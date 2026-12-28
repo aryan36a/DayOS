@@ -725,7 +725,14 @@ export function ResourcesPage({
         </div>
       )}
 
-      <FilePreviewModal file={previewFile} onClose={() => setPreviewFile(null)} />
+      <FilePreviewModal
+        file={previewFile}
+        onClose={() => setPreviewFile(null)}
+        onFileUpdated={() => {
+          load();
+          onDataChanged();
+        }}
+      />
 
       {/* Modal: Create Subfolder */}
       <Modal

@@ -9,7 +9,9 @@ import {
   FileText,
 } from 'lucide-react';
 import { Modal } from './Modal';
+import { NotebookWorkspace } from './NotebookWorkspace';
 import { formatBytes } from '../lib/api';
+import { isNotebookFileName, parseIpynb, type NotebookDocument } from '../lib/colab';
 import type { SubjectFile, SubjectFileKind } from '../types';
 
 export const FILE_KIND_META: Record<SubjectFileKind, { label: string; badge: string }> = {
@@ -34,8 +36,12 @@ export function isHtmlFile(f: SubjectFile): boolean {
   return f.mime_type === 'text/html' || /\.html?$/i.test(f.original_name);
 }
 
+export function isNotebookFile(f: SubjectFile): boolean {
+  return isNotebookFileName(f.original_name, f.mime_type);
+}
+
 export function isTextFile(f: SubjectFile): boolean {
-  if (isHtmlFile(f)) return false;
+  if (isHtmlFile(f) || isNotebookFile(f)) return false;
   return (
     f.mime_type.startsWith('text/') ||
     f.mime_type === 'application/json' ||
@@ -48,6 +54,7 @@ export function isTextFile(f: SubjectFile): boolean {
 export function FileTypeIcon({ file }: { file: SubjectFile }) {
   if (isImageFile(file)) return <FileImage className="h-4 w-4 text-sky-400" />;
   if (isPdfFile(file)) return <FileText className="h-4 w-4 text-rose-400" />;
+  if (isNotebookFile(file)) return <FileCode className="h-4 w-4 text-amber-300" />;
   if (isHtmlFile(file)) return <FileText className="h-4 w-4 text-indigo-400" />;
   if (isTextFile(file)) return <FileCode className="h-4 w-4 text-emerald-400" />;
   if (/\.(zip|rar|7z|tar|gz)$/i.test(file.original_name)) {
@@ -59,35 +66,53 @@ export function FileTypeIcon({ file }: { file: SubjectFile }) {
 interface FilePreviewModalProps {
   file: SubjectFile | null;
   onClose: () => void;
+  onFileUpdated?: () => void;
 }
 
-export function FilePreviewModal({ file, onClose }: FilePreviewModalProps) {
+export function FilePreviewModal({ file, onClose, onFileUpdated }: FilePreviewModalProps) {
   const [textContent, setTextContent] = useState('');
   const [htmlContent, setHtmlContent] = useState('');
+  const [notebookDoc, setNotebookDoc] = useState<NotebookDocument | null>(null);
+  const [notebookError, setNotebookError] = useState('');
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     if (!file) {
       setTextContent('');
       setHtmlContent('');
+      setNotebookDoc(null);
+      setNotebookError('');
       return;
     }
 
     const htmlMode = isHtmlFile(file);
+    const notebookMode = isNotebookFile(file);
     const textMode = isTextFile(file);
-    if (!htmlMode && !textMode) {
+    if (!htmlMode && !notebookMode && !textMode) {
       setTextContent('');
       setHtmlContent('');
+      setNotebookDoc(null);
+      setNotebookError('');
       return;
     }
 
     let cancelled = false;
     setLoading(true);
+    setNotebookError('');
     fetch(`/api/files/${file.id}/content`, { credentials: 'include' })
       .then((r) => r.text())
       .then((txt) => {
         if (cancelled) return;
-        if (htmlMode) {
+        if (notebookMode) {
+          try {
+            setNotebookDoc(parseIpynb(txt));
+          } catch (err) {
+            setNotebookDoc(null);
+            setNotebookError(
+              err instanceof Error ? err.message : 'Unable to parse .ipynb notebook.'
+            );
+          }
+        } else if (htmlMode) {
           setHtmlContent(txt);
         } else {
           setTextContent(txt.slice(0, 120000));
@@ -95,7 +120,9 @@ export function FilePreviewModal({ file, onClose }: FilePreviewModalProps) {
       })
       .catch(() => {
         if (cancelled) return;
-        if (htmlMode) {
+        if (notebookMode) {
+          setNotebookError('Unable to load notebook preview.');
+        } else if (htmlMode) {
           setHtmlContent('<p style="color:#a1a1aa;font-family:sans-serif;padding:24px;">Unable to load preview.</p>');
         } else {
           setTextContent('Unable to load text preview.');
@@ -122,7 +149,7 @@ export function FilePreviewModal({ file, onClose }: FilePreviewModalProps) {
             )} · ${file.folder_path || 'Root'}`
           : ''
       }
-      maxWidth="max-w-5xl"
+      maxWidth={file && isNotebookFile(file) ? 'max-w-6xl' : 'max-w-5xl'}
     >
       {file && (
         <div className="space-y-3">
@@ -155,6 +182,28 @@ export function FilePreviewModal({ file, onClose }: FilePreviewModalProps) {
               title={file.original_name}
               className="h-[72vh] w-full rounded-lg border border-white/[0.08] bg-black"
             />
+          ) : isNotebookFile(file) ? (
+            loading ? (
+              <div className="flex h-[68vh] items-center justify-center rounded-lg border border-white/[0.08] bg-[#050506] font-mono text-xs text-zinc-500">
+                Loading notebook...
+              </div>
+            ) : notebookError ? (
+              <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-200">
+                {notebookError}
+              </div>
+            ) : notebookDoc ? (
+              <div className="max-h-[72vh] overflow-y-auto pr-1">
+                <NotebookWorkspace
+                  notebook={notebookDoc}
+                  onChangeNotebook={setNotebookDoc}
+                  title={file.original_name}
+                  sessionPath={file.original_name}
+                  dayosFile={file}
+                  onDayosSaved={onFileUpdated}
+                  compact
+                />
+              </div>
+            ) : null
           ) : isHtmlFile(file) ? (
             loading ? (
               <div className="flex h-[68vh] items-center justify-center rounded-lg border border-white/[0.08] bg-[#050506] font-mono text-xs text-zinc-500">

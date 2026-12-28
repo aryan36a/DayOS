@@ -19,6 +19,10 @@ services:
         value: https://dayos-cockpit.onrender.com
       - key: GOOGLE_CLASSROOM_REDIRECT_URI
         value: https://dayos-cockpit.onrender.com/api/integrations/classroom/callback
+      - key: GOOGLE_COLAB_APP_URL
+        value: https://dayos-cockpit.onrender.com
+      - key: GOOGLE_COLAB_REDIRECT_URI
+        value: https://dayos-cockpit.onrender.com/api/integrations/colab/callback
       - key: CLASSROOM_TIME_ZONE
         value: Asia/Kolkata
       - key: TURSO_DATABASE_URL

@@ -1,0 +1,579 @@
+import test, { before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import EventEmitter from 'node:events';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import express from 'express';
+import cookieParser from 'cookie-parser';
+
+const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'dayos-colab-test-'));
+Object.assign(process.env, {
+  DATA_DIR: scratch,
+  FILES_DIR: path.join(scratch, 'files'),
+  TURSO_DATABASE_URL: '',
+  TURSO_AUTH_TOKEN: '',
+  S3_BUCKET: '',
+  NODE_ENV: 'test',
+  GOOGLE_CLIENT_ID: 'test-client',
+  GOOGLE_CLIENT_SECRET: 'test-secret',
+  GOOGLE_CLASSROOM_APP_URL: 'http://localhost:5173',
+  GOOGLE_CLASSROOM_REDIRECT_URI: 'http://localhost:3001/api/integrations/classroom/callback',
+  GOOGLE_TOKEN_ENCRYPTION_KEY: crypto.randomBytes(32).toString('base64'),
+});
+
+const db = await import('./db.mjs');
+const { decryptTokens } = await import('./classroom.mjs');
+const { createColabRouter, colabConfig, encryptColabTokens, decryptColabTokens } = await import(
+  './colab.mjs'
+);
+
+let server;
+let base;
+let grantedScopes = '';
+let userEmail = 'personal.colab@gmail.com';
+let pollCount = 0;
+let createFailureMode = '';
+let createdDriveFiles = 0;
+let kernelInterrupted = false;
+let kernelRestarted = false;
+let lastWsHeaders = null;
+let lastPushedContent = null;
+let wsMode = 'normal';
+
+class MockWebSocket extends EventEmitter {
+  static OPEN = 1;
+  constructor(url, options) {
+    super();
+    this.url = url;
+    this.options = options;
+    lastWsHeaders = options?.headers || null;
+    this.readyState = 1;
+    this.sent = [];
+    queueMicrotask(() => this.emit('open'));
+  }
+  send(raw) {
+    const msg = JSON.parse(raw);
+    this.sent.push(msg);
+
+    if (msg.header?.msg_type === 'execute_request') {
+      const parentHeader = msg.header;
+      const emitMsg = (payload) =>
+        this.emit('message', JSON.stringify(payload), false);
+
+      queueMicrotask(() => {
+        emitMsg({
+          channel: 'iopub',
+          parent_header: parentHeader,
+          header: { msg_type: 'status', msg_id: crypto.randomUUID() },
+          content: { execution_state: 'busy' },
+        });
+
+        if (wsMode === 'colab_auth') {
+          emitMsg({
+            channel: 'stdin',
+            parent_header: parentHeader,
+            header: { msg_type: 'colab_request', msg_id: crypto.randomUUID() },
+            metadata: { colab_request_type: 'request_auth', colab_msg_id: 99 },
+            content: { request: { authType: 'dfs_ephemeral' } },
+          });
+          setTimeout(() => {
+            emitMsg({
+              channel: 'shell',
+              parent_header: parentHeader,
+              header: { msg_type: 'execute_reply', msg_id: crypto.randomUUID() },
+              content: { status: 'ok', execution_count: 2 },
+            });
+            emitMsg({
+              channel: 'iopub',
+              parent_header: parentHeader,
+              header: { msg_type: 'status', msg_id: crypto.randomUUID() },
+              content: { execution_state: 'idle' },
+            });
+          }, 25);
+          return;
+        }
+
+        if (wsMode === 'stdin') {
+          emitMsg({
+            channel: 'stdin',
+            parent_header: parentHeader,
+            header: { msg_type: 'input_request', msg_id: crypto.randomUUID() },
+            content: { prompt: 'Your name: ', password: false },
+          });
+          return;
+        }
+
+        emitMsg({
+          channel: 'iopub',
+          parent_header: parentHeader,
+          header: { msg_type: 'stream', msg_id: crypto.randomUUID() },
+          content: { name: 'stdout', text: 'Hello from Colab!\n' },
+        });
+        emitMsg({
+          channel: 'iopub',
+          parent_header: parentHeader,
+          header: { msg_type: 'display_data', msg_id: crypto.randomUUID() },
+          content: { data: { 'image/png': 'iVBORw0KGgo=' }, metadata: {} },
+        });
+        emitMsg({
+          channel: 'shell',
+          parent_header: parentHeader,
+          header: { msg_type: 'execute_reply', msg_id: crypto.randomUUID() },
+          content: { status: 'ok', execution_count: 1 },
+        });
+        emitMsg({
+          channel: 'iopub',
+          parent_header: parentHeader,
+          header: { msg_type: 'status', msg_id: crypto.randomUUID() },
+          content: { execution_state: 'idle' },
+        });
+      });
+    } else if (msg.header?.msg_type === 'input_reply' && wsMode === 'stdin') {
+      const val = msg.content?.value || '';
+      const lastExec = [...this.sent]
+        .reverse()
+        .find((m) => m.header?.msg_type === 'execute_request');
+      const parentHeader = lastExec?.header || {};
+      queueMicrotask(() => {
+        this.emit(
+          'message',
+          JSON.stringify({
+            channel: 'iopub',
+            parent_header: parentHeader,
+            header: { msg_type: 'stream', msg_id: crypto.randomUUID() },
+            content: { name: 'stdout', text: `Hi ${val}\n` },
+          }),
+          false
+        );
+        this.emit(
+          'message',
+          JSON.stringify({
+            channel: 'shell',
+            parent_header: parentHeader,
+            header: { msg_type: 'execute_reply', msg_id: crypto.randomUUID() },
+            content: { status: 'ok', execution_count: 3 },
+          }),
+          false
+        );
+        this.emit(
+          'message',
+          JSON.stringify({
+            channel: 'iopub',
+            parent_header: parentHeader,
+            header: { msg_type: 'status', msg_id: crypto.randomUUID() },
+            content: { execution_state: 'idle' },
+          }),
+          false
+        );
+      });
+    }
+  }
+  close() {
+    this.readyState = 3;
+    this.emit('close');
+  }
+}
+
+const json = (body, status = 200) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+
+async function googleMock(input, options = {}) {
+  const url = new URL(input);
+  if (url.href === 'https://oauth2.googleapis.com/token') {
+    return json({
+      access_token: 'colab-access-token',
+      refresh_token: 'colab-refresh-token',
+      expires_in: 3600,
+      scope: grantedScopes,
+    });
+  }
+  if (url.href === 'https://openidconnect.googleapis.com/v1/userinfo') {
+    return json({ sub: 'colab-user-1', email: userEmail, email_verified: true });
+  }
+  if (url.href === 'https://oauth2.googleapis.com/revoke') {
+    return json({});
+  }
+
+  if (url.hostname === 'colaboratory.googleapis.com') {
+    assert.equal(options.headers.Authorization, 'Bearer colab-access-token');
+    if (url.pathname === '/v1beta/runtimespecs') {
+      return json({
+        runtimeSpecs: [
+          { eligible: true, key: { variant: 'VARIANT_CPU', accelerator: 'NONE', shape: 'SHAPE_STANDARD' } },
+          { eligible: true, key: { variant: 'VARIANT_GPU', accelerator: 'T4', shape: 'SHAPE_STANDARD' } },
+          { eligible: false, key: { variant: 'VARIANT_GPU', accelerator: 'A100', shape: 'SHAPE_HIGHMEM' } },
+        ],
+      });
+    }
+    if (url.pathname === '/v1beta/subscription') {
+      return json({ name: 'subscription', tier: 'SUBSCRIPTION_TIER_NONE' });
+    }
+    if (url.pathname === '/v1beta/runtimes' && options.method === 'GET') {
+      return json({
+        runtimes: [
+          {
+            name: 'runtimes/rt-cpu-1',
+            runtimeSpec: { variant: 'VARIANT_CPU', accelerator: 'NONE', shape: 'SHAPE_STANDARD' },
+            connectionInfo: {
+              url: 'http://127.0.0.1:9999/proxy/rt-cpu-1',
+              token: 'secret-proxy-token-123',
+              expireTime: new Date(Date.now() + 3600_000).toISOString(),
+            },
+          },
+        ],
+      });
+    }
+    if (url.pathname === '/v1beta/runtimes' && options.method === 'POST') {
+      pollCount = 0;
+      return json({ name: 'operations/op-1', done: false });
+    }
+    if (url.pathname === '/v1/operations/op-1') {
+      pollCount++;
+      if (pollCount < 2) return json({ name: 'operations/op-1', done: false });
+      if (createFailureMode === 'too_many') {
+        return json({
+          name: 'operations/op-1',
+          done: true,
+          error: {
+            code: 9,
+            message: 'Too many active runtimes',
+            details: [{ reason: 'TOO_MANY_ACTIVE_RUNTIMES' }],
+          },
+        });
+      }
+      return json({
+        name: 'operations/op-1',
+        done: true,
+        response: {
+          name: 'runtimes/rt-gpu-2',
+          runtimeSpec: { variant: 'VARIANT_GPU', accelerator: 'T4', shape: 'SHAPE_STANDARD' },
+          connectionInfo: {
+            url: 'http://127.0.0.1:9999/proxy/rt-gpu-2',
+            token: 'secret-proxy-token-gpu',
+            expireTime: new Date(Date.now() + 3600_000).toISOString(),
+          },
+        },
+      });
+    }
+    if (url.pathname === '/v1beta/runtimes/rt-cpu-1' && options.method === 'DELETE') {
+      return json({});
+    }
+    if (url.pathname === '/v1beta/runtimes/rt-cpu-1') {
+      return json({
+        name: 'runtimes/rt-cpu-1',
+        runtimeSpec: { variant: 'VARIANT_CPU', accelerator: 'NONE', shape: 'SHAPE_STANDARD' },
+        connectionInfo: {
+          url: 'http://127.0.0.1:9999/proxy/rt-cpu-1',
+          token: 'secret-proxy-token-123',
+          expireTime: new Date(Date.now() + 3600_000).toISOString(),
+        },
+      });
+    }
+  }
+
+  // Jupyter Server Proxy mock
+  if (url.hostname === '127.0.0.1' && url.port === '9999') {
+    assert.ok(options.headers['X-Colab-Runtime-Proxy-Token']);
+    if (url.pathname.endsWith('/api/sessions') && options.method === 'GET') {
+      return json([{ id: 'sess-1', path: 'dayos.ipynb', kernel: { id: 'kern-1', name: 'python3' } }]);
+    }
+    if (url.pathname.endsWith('/api/kernels/kern-1') && options.method === 'GET') {
+      return json({ id: 'kern-1', name: 'python3', execution_state: 'idle' });
+    }
+    if (url.pathname.endsWith('/api/kernels/kern-1/interrupt')) {
+      kernelInterrupted = true;
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname.endsWith('/api/kernels/kern-1/restart')) {
+      kernelRestarted = true;
+      return json({ id: 'kern-1' });
+    }
+    if (url.pathname.includes('/api/contents/')) {
+      if (options.method === 'PUT') {
+        lastPushedContent = JSON.parse(options.body);
+        return json({ name: 'iris.csv', path: 'iris.csv', type: 'file' }, 201);
+      }
+      return json({
+        path: '',
+        content: [{ name: 'iris.csv', path: 'iris.csv', type: 'file', size: 12 }],
+      });
+    }
+  }
+
+  // Drive API mock
+  if (url.hostname === 'www.googleapis.com' && url.pathname.startsWith('/drive/v3/files')) {
+    if (url.pathname === '/drive/v3/files') {
+      return json({
+        files: [
+          {
+            id: 'drv-nb-1',
+            name: 'Lab1.ipynb',
+            mimeType: 'application/vnd.google.colaboratory',
+            size: 1024,
+          },
+        ],
+      });
+    }
+    if (url.pathname === '/drive/v3/files/drv-nb-1' && url.searchParams.get('alt') === 'media') {
+      return json({ nbformat: 4, nbformat_minor: 5, metadata: {}, cells: [] });
+    }
+    if (url.pathname === '/drive/v3/files/drv-nb-1') {
+      return json({
+        id: 'drv-nb-1',
+        name: 'Lab1.ipynb',
+        mimeType: 'application/vnd.google.colaboratory',
+      });
+    }
+  }
+  if (url.hostname === 'www.googleapis.com' && url.pathname === '/upload/drive/v3/files') {
+    createdDriveFiles++;
+    return json({ id: 'drv-new-1', name: 'NewLab.ipynb' });
+  }
+
+  throw new Error(`Unexpected fetch URL: ${url.href}`);
+}
+
+async function req(route, method = 'GET', body = undefined, userId = 1, headers = {}) {
+  return fetch(`${base}${route}`, {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      Origin: 'http://localhost:5173',
+      'x-test-user': String(userId),
+      ...headers,
+    },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    redirect: 'manual',
+  });
+}
+
+async function connectColab(userId = 1, includeDriveFile = true) {
+  const res = await req('/connect', 'POST', { includeDriveFile }, userId);
+  assert.equal(res.status, 200);
+  const { url } = await res.json();
+  const authUrl = new URL(url);
+  grantedScopes = authUrl.searchParams.get('scope');
+  const state = authUrl.searchParams.get('state');
+  const cookie = res.headers.get('set-cookie').split(';')[0];
+  assert.equal(authUrl.searchParams.get('code_challenge_method'), 'S256');
+  assert.equal(
+    authUrl.searchParams.get('redirect_uri'),
+    'http://localhost:3001/api/integrations/colab/callback'
+  );
+  const cb = await req(`/callback?state=${state}&code=mock-code`, 'GET', undefined, userId, {
+    Cookie: cookie,
+  });
+  return cb;
+}
+
+before(async () => {
+  await db.initSchema();
+  for (const id of [1, 2]) {
+    await db.runSql(
+      `INSERT INTO users (id, username, display_name, password_hash, password_salt, role, status, created_at)
+       VALUES (?, ?, 'Student', 'x', 'y', 'user', 'approved', ?)`,
+      [id, `user-${id}`, new Date().toISOString()]
+    );
+    await db.seedUserDefaults(id, 'Student');
+  }
+  const sem1 = await db.queryGet('SELECT id FROM semesters WHERE user_id = 1 AND sem_number = 1');
+  const sub1 = await db.runSql(
+    `INSERT INTO subjects (user_id, semester_id, name, created_at) VALUES (1, ?, 'ML Lab', ?)`,
+    [sem1.id, new Date().toISOString()]
+  );
+  await db.runSql(
+    `INSERT INTO subject_files (user_id, semester_id, subject_id, folder_path, original_name, stored_path, mime_type, size_bytes, kind, notes, created_at)
+     VALUES (1, ?, ?, 'Notes', 'iris.csv', 'user-1/iris.csv', 'text/csv', 12, 'resource', '', ?)`,
+    [sem1.id, sub1.lastInsertRowid, new Date().toISOString()]
+  );
+  await fs.mkdir(path.join(process.env.FILES_DIR, 'user-1'), { recursive: true });
+  await fs.writeFile(path.join(process.env.FILES_DIR, 'user-1', 'iris.csv'), 'a,b\n1,2\n');
+
+  const app = express();
+  app.use(express.json());
+  app.use(cookieParser());
+  app.use((reqObj, resObj, next) => {
+    const uid = reqObj.get('x-test-user');
+    if (!uid) return resObj.sendStatus(401);
+    reqObj.user = { id: Number(uid) };
+    next();
+  });
+  app.use(
+    '/api/integrations/colab',
+    createColabRouter({
+      fetchImpl: googleMock,
+      wsFactory: (u, opts) => new MockWebSocket(u, opts),
+      pollIntervalMs: 10,
+    })
+  );
+  server = app.listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  base = `http://127.0.0.1:${server.address().port}/api/integrations/colab`;
+});
+
+after(async () => {
+  await new Promise((r) => server?.close(r));
+  await db.closeDb();
+  await fs.rm(scratch, { recursive: true, force: true });
+});
+
+test('derives Colab redirect URI and isolates token encryption AAD from Classroom', () => {
+  const cfg = colabConfig();
+  assert.equal(cfg.redirectUri, 'http://localhost:3001/api/integrations/colab/callback');
+  const encrypted = encryptColabTokens({ access_token: 'abc' }, 1, cfg.key);
+  assert.deepEqual(decryptColabTokens(encrypted, 1, cfg.key), { access_token: 'abc' });
+  assert.throws(() => decryptTokens(encrypted, 1, cfg.key));
+});
+
+test('refuses foreign-origin mutations and missing colaboratory scope', async () => {
+  const badOrigin = await fetch(`${base}/connect`, {
+    method: 'POST',
+    headers: { Origin: 'https://evil.example', 'x-test-user': '1' },
+  });
+  assert.equal(badOrigin.status, 403);
+
+  const startRes = await req('/connect', 'POST', { includeDriveFile: false }, 1);
+  const { url } = await startRes.json();
+  const state = new URL(url).searchParams.get('state');
+  const cookie = startRes.headers.get('set-cookie').split(';')[0];
+  grantedScopes = 'openid email';
+  const cb = await req(`/callback?state=${state}&code=mock`, 'GET', undefined, 1, { Cookie: cookie });
+  assert.equal(cb.status, 303);
+  assert.equal(new URL(cb.headers.get('location')).searchParams.get('colab'), 'permissions');
+});
+
+test('connects separate Colab account, manages runtimes without leaking proxy tokens', async () => {
+  const cb = await connectColab(1, true);
+  assert.equal(cb.status, 303);
+  assert.equal(new URL(cb.headers.get('location')).searchParams.get('colab'), 'connected');
+
+  const statusRes = await req('/status', 'GET', undefined, 1);
+  const status = await statusRes.json();
+  assert.equal(status.connected, true);
+  assert.equal(status.email, 'personal.colab@gmail.com');
+  assert.equal(status.driveFileEnabled, true);
+
+  const specsRes = await req('/specs', 'GET', undefined, 1);
+  const specsData = await specsRes.json();
+  assert.equal(specsData.specs.length, 3);
+  assert.equal(specsData.specs[1].accelerator, 'T4');
+
+  const listRes = await req('/runtimes', 'GET', undefined, 1);
+  const listData = await listRes.json();
+  assert.equal(listData.runtimes.length, 1);
+  assert.equal(listData.runtimes[0].id, 'rt-cpu-1');
+  assert.equal(JSON.stringify(listData).includes('secret-proxy-token'), false);
+
+  const createRes = await req(
+    '/runtimes',
+    'POST',
+    { variant: 'VARIANT_GPU', accelerator: 'T4', shape: 'SHAPE_STANDARD' },
+    1
+  );
+  assert.equal(createRes.status, 201);
+  const created = await createRes.json();
+  assert.equal(created.runtime.id, 'rt-gpu-2');
+
+  createFailureMode = 'too_many';
+  const conflictRes = await req('/runtimes', 'POST', { variant: 'VARIANT_CPU' }, 1);
+  assert.equal(conflictRes.status, 409);
+  createFailureMode = '';
+});
+
+test('executes code over Jupyter WebSocket proxy, handles drive.mount auth and stdin', async () => {
+  wsMode = 'normal';
+  const execRes = await req('/runtimes/rt-cpu-1/execute', 'POST', { code: 'print("hi")' }, 1);
+  assert.equal(execRes.status, 200);
+  const sseText = await execRes.text();
+  assert.match(sseText, /Hello from Colab!/);
+  assert.match(sseText, /iVBORw0KGgo=/);
+  assert.match(sseText, /"type":"done","status":"ok"/);
+  assert.equal(lastWsHeaders['X-Colab-Runtime-Proxy-Token'], 'secret-proxy-token-123');
+
+  wsMode = 'colab_auth';
+  const authExec = await req('/runtimes/rt-cpu-1/execute', 'POST', { code: 'drive.mount()' }, 1);
+  const authText = await authExec.text();
+  assert.match(authText, /drive\.mount\(\) interactive popup is not available/i);
+  assert.match(authText, /"type":"done","status":"ok"/);
+
+  wsMode = 'stdin';
+  const stdinExecPromise = req('/runtimes/rt-cpu-1/execute', 'POST', { code: 'input("Your name: ")' }, 1);
+  await new Promise((r) => setTimeout(r, 30));
+  const stdinPost = await req('/runtimes/rt-cpu-1/stdin', 'POST', { value: 'Aryan' }, 1);
+  assert.equal(stdinPost.status, 200);
+  const stdinExec = await stdinExecPromise;
+  const stdinText = await stdinExec.text();
+  assert.match(stdinText, /"type":"stdin_request"/);
+  assert.match(stdinText, /Hi Aryan/);
+  wsMode = 'normal';
+
+  const intRes = await req('/runtimes/rt-cpu-1/interrupt', 'POST', {}, 1);
+  assert.equal(intRes.status, 200);
+  assert.equal(kernelInterrupted, true);
+
+  const rstRes = await req('/runtimes/rt-cpu-1/restart', 'POST', {}, 1);
+  assert.equal(rstRes.status, 200);
+  assert.equal(kernelRestarted, true);
+});
+
+test('supports runtime file push (user-scoped) and Google Drive .ipynb read/write', async () => {
+  const fileRow = await db.queryGet('SELECT id FROM subject_files WHERE user_id = 1 LIMIT 1');
+  const pushRes = await req(
+    '/runtimes/rt-cpu-1/files/push-resource',
+    'POST',
+    { fileId: fileRow.id },
+    1
+  );
+  assert.equal(pushRes.status, 200);
+  assert.equal(lastPushedContent.name, 'iris.csv');
+
+  // Another user cannot push user 1's file
+  await connectColab(2, false);
+  const otherPush = await req(
+    '/runtimes/rt-cpu-1/files/push-resource',
+    'POST',
+    { fileId: fileRow.id },
+    2
+  );
+  assert.equal(otherPush.status, 404);
+
+  const driveList = await req('/drive/notebooks', 'GET', undefined, 1);
+  assert.equal(driveList.status, 200);
+  const dlData = await driveList.json();
+  assert.equal(dlData.files[0].colabUrl, 'https://colab.research.google.com/drive/drv-nb-1');
+
+  const driveSave = await req(
+    '/drive/notebooks',
+    'POST',
+    { name: 'NewLab.ipynb', notebook: { nbformat: 4, nbformat_minor: 5, metadata: {}, cells: [] } },
+    1
+  );
+  assert.equal(driveSave.status, 201);
+  assert.equal(createdDriveFiles, 1);
+
+  // User 2 connected without drive.file cannot save to Drive
+  const deniedSave = await req(
+    '/drive/notebooks',
+    'POST',
+    { name: 'Nope.ipynb', notebook: { nbformat: 4, nbformat_minor: 5, metadata: {}, cells: [] } },
+    2
+  );
+  assert.equal(deniedSave.status, 403);
+});
+
+test('disconnect revokes tokens and deletes stored Colab connection', async () => {
+  const delRt = await req('/runtimes/rt-cpu-1', 'DELETE', undefined, 1);
+  assert.equal(delRt.status, 200);
+
+  const disc = await req('/disconnect', 'POST', {}, 1);
+  assert.equal(disc.status, 200);
+
+  const statusRes = await req('/status', 'GET', undefined, 1);
+  const st = await statusRes.json();
+  assert.equal(st.connected, false);
+});

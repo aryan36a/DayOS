@@ -1,0 +1,1521 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { Router } from 'express';
+import WebSocket from 'ws';
+import { FILES_ROOT, queryAll, queryGet, runSql } from './db.mjs';
+import { isS3Configured, s3GetObject } from './s3.mjs';
+import { safeUrl } from './classroom-data.mjs';
+import {
+  digest,
+  same,
+  encryptTokens as sharedEncryptTokens,
+  decryptTokens as sharedDecryptTokens,
+  validateOAuthAppAndRedirect,
+  createPkceChallenge,
+  buildGoogleAuthUrl,
+} from './google-oauth.mjs';
+
+const COLAB_SCOPE = 'https://www.googleapis.com/auth/colaboratory';
+const DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const BASE_SCOPES = ['openid', 'email', COLAB_SCOPE];
+
+const COOKIE = 'dayos_colab_oauth';
+const COOKIE_PATH = '/api/integrations/colab';
+const COLAB_API_BASE = 'https://colaboratory.googleapis.com/';
+const COLAB_AGENT = 'dayos';
+
+const VALID_VARIANTS = new Set(['VARIANT_CPU', 'VARIANT_GPU', 'VARIANT_TPU']);
+const VALID_SHAPES = new Set(['SHAPE_STANDARD', 'SHAPE_HIGHMEM']);
+const MAX_CODE_CHARS = 1_000_000;
+const MAX_RUNTIME_UPLOAD_BYTES = 10 * 1024 * 1024;
+const TOKEN_REFRESH_SKEW_MS = 120_000;
+
+export class ColabError extends Error {
+  constructor(message, status = 400, code = '') {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export function colabConfig() {
+  const classroomRedirect = process.env.GOOGLE_CLASSROOM_REDIRECT_URI?.trim() || '';
+  const derivedRedirect = classroomRedirect.endsWith('/api/integrations/classroom/callback')
+    ? classroomRedirect.replace('/api/integrations/classroom/callback', `${COOKIE_PATH}/callback`)
+    : '';
+  const config = {
+    clientId: process.env.GOOGLE_CLIENT_ID?.trim(),
+    clientSecret: process.env.GOOGLE_CLIENT_SECRET?.trim(),
+    appUrl: process.env.GOOGLE_COLAB_APP_URL?.trim() || process.env.GOOGLE_CLASSROOM_APP_URL?.trim(),
+    redirectUri: process.env.GOOGLE_COLAB_REDIRECT_URI?.trim() || derivedRedirect,
+    key: Buffer.from(process.env.GOOGLE_TOKEN_ENCRYPTION_KEY || '', 'base64'),
+    quotaProject: process.env.GOOGLE_COLAB_QUOTA_PROJECT?.trim() || '',
+  };
+  if (
+    !config.clientId ||
+    !config.clientSecret ||
+    !config.redirectUri ||
+    !config.appUrl ||
+    config.key.length !== 32
+  ) {
+    return null;
+  }
+  if (
+    !validateOAuthAppAndRedirect({
+      redirectUri: config.redirectUri,
+      appUrl: config.appUrl,
+      expectedCallbackPath: `${COOKIE_PATH}/callback`,
+    })
+  ) {
+    return null;
+  }
+  return config;
+}
+
+export function encryptColabTokens(tokens, userId, key) {
+  return sharedEncryptTokens(tokens, userId, key, 'dayos-colab');
+}
+
+export function decryptColabTokens(value, userId, key) {
+  try {
+    return sharedDecryptTokens(value, userId, key, 'dayos-colab');
+  } catch {
+    throw new ColabError('Reconnect Google Colab to renew this connection.', 409);
+  }
+}
+
+function configRequired() {
+  const config = colabConfig();
+  if (!config) {
+    throw new ColabError('Google Colab OAuth is not configured on the DayOS server.', 503);
+  }
+  return config;
+}
+
+function checkedRuntimeId(value) {
+  const raw = String(value || '').replace(/^runtimes\//, '');
+  if (!/^[a-zA-Z0-9._-]{1,200}$/.test(raw)) {
+    throw new ColabError('Invalid Colab runtime identifier.', 400);
+  }
+  return raw;
+}
+
+function checkedDriveId(value) {
+  const raw = String(value || '');
+  if (!/^[a-zA-Z0-9_-]{1,200}$/.test(raw)) {
+    throw new ColabError('Invalid Google Drive file identifier.', 400);
+  }
+  return raw;
+}
+
+function checkedOperationPath(name) {
+  const clean = String(name || '').replace(/^\/+/, '');
+  if (!/^operations\/[a-zA-Z0-9._-]+$/.test(clean)) {
+    throw new ColabError('Invalid Colab operation identifier.', 502);
+  }
+  return clean;
+}
+
+function hasColabScope(scopeValue) {
+  const granted = new Set(String(scopeValue || '').split(/\s+/).filter(Boolean));
+  return granted.has(COLAB_SCOPE);
+}
+
+function hasDriveFileScope(scopeValue) {
+  const granted = new Set(String(scopeValue || '').split(/\s+/).filter(Boolean));
+  return (
+    granted.has(DRIVE_FILE_SCOPE) ||
+    granted.has('https://www.googleapis.com/auth/drive')
+  );
+}
+
+function validateProxyUrl(rawUrl) {
+  let url;
+  try {
+    url = new URL(String(rawUrl || ''));
+  } catch {
+    throw new ColabError('Colab returned an invalid runtime URL.', 502);
+  }
+  if (url.username || url.password) {
+    throw new ColabError('Invalid Colab runtime URL credentials.', 502);
+  }
+  const allowLocalHttp =
+    process.env.NODE_ENV === 'test' &&
+    url.protocol === 'http:' &&
+    ['127.0.0.1', 'localhost'].includes(url.hostname);
+  if (url.protocol !== 'https:' && !allowLocalHttp) {
+    throw new ColabError('Unsafe Colab runtime URL protocol.', 502);
+  }
+  return url.href.endsWith('/') ? url.href : `${url.href}/`;
+}
+
+function toWebSocketUrl(baseHttpsUrl, pathSuffix) {
+  const url = new URL(pathSuffix.replace(/^\/+/, ''), baseHttpsUrl);
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  return url.href;
+}
+
+function formatOperationError(error, accelerator = '') {
+  const code = Number(error?.code || 0);
+  const details = Array.isArray(error?.details) ? error.details : [];
+  const info = details.find((d) => d && typeof d.reason === 'string');
+  const reason = info?.reason || '';
+
+  if (reason === 'TOO_MANY_ACTIVE_RUNTIMES') {
+    return new ColabError(
+      'You already have the maximum number of active Colab runtimes. Stop an existing runtime and try again.',
+      409,
+      reason
+    );
+  }
+  if (reason === 'DENYLISTED') {
+    return new ColabError(
+      'This Google account is currently restricted from Colab runtimes.',
+      403,
+      reason
+    );
+  }
+  if (reason === 'QUOTA_EXCEEDED_USAGE_TIME') {
+    return new ColabError(
+      'Your Colab compute quota/usage limit has been reached for this runtime tier.',
+      429,
+      reason
+    );
+  }
+  if (code === 9 && accelerator && accelerator !== 'NONE') {
+    return new ColabError(
+      `The ${accelerator} accelerator is currently unavailable on your Colab tier or region. Try CPU or another GPU.`,
+      503,
+      reason || 'ACCELERATOR_UNAVAILABLE'
+    );
+  }
+  const msg = String(error?.message || 'Colab could not assign this runtime.');
+  return new ColabError(msg, code === 7 ? 403 : code === 8 ? 429 : 502, reason);
+}
+
+function parseGoogleApiErrorMessage(status, payload, fallbackMessage) {
+  const errObj = payload?.error;
+  const msg = typeof errObj?.message === 'string' ? errObj.message : '';
+  const details = Array.isArray(errObj?.details) ? errObj.details : [];
+  const reason = details.find((d) => typeof d?.reason === 'string')?.reason || '';
+
+  if (status === 401) {
+    return new ColabError('Reconnect Google Colab to renew access.', 401);
+  }
+  if (status === 403) {
+    if (/SERVICE_DISABLED|accessNotConfigured/i.test(reason + msg)) {
+      return new ColabError(
+        'Colab API is not enabled on your Google Cloud project. Enable colaboratory.googleapis.com first.',
+        403,
+        'API_DISABLED'
+      );
+    }
+    return new ColabError(
+      msg ||
+        'Google denied Colab API access. Confirm you accepted the Colab Terms of Service on colab.research.google.com and added your account to Test Users.',
+      403,
+      reason
+    );
+  }
+  if (status === 404) {
+    return new ColabError(msg || 'This Colab runtime is no longer active.', 404);
+  }
+  if (status === 429) {
+    return new ColabError(
+      msg || 'Google Colab rate limit reached. Wait a moment and try again.',
+      429
+    );
+  }
+  return new ColabError(msg || fallbackMessage, status >= 400 && status < 600 ? status : 502);
+}
+
+function sanitizeRuntimeSummary(rt, cached = null) {
+  const fullName = String(rt?.name || '');
+  const id = fullName.replace(/^runtimes\//, '');
+  return {
+    id,
+    name: fullName,
+    variant: rt?.runtimeSpec?.variant || 'VARIANT_CPU',
+    accelerator: rt?.runtimeSpec?.accelerator || 'NONE',
+    shape: rt?.runtimeSpec?.shape || 'SHAPE_STANDARD',
+    version: rt?.version || '',
+    expireTime: rt?.connectionInfo?.expireTime || '',
+    hasConnectionInfo: Boolean(rt?.connectionInfo?.url && rt?.connectionInfo?.token),
+    activeKernelId: cached?.kernelId || '',
+    sessionPath: cached?.sessionPath || '',
+  };
+}
+
+function specLabel(specKey) {
+  const variant = specKey?.variant || 'VARIANT_CPU';
+  const accelerator = specKey?.accelerator || 'NONE';
+  const shape = specKey?.shape || 'SHAPE_STANDARD';
+  const mem = shape === 'SHAPE_HIGHMEM' ? ' (High-RAM)' : '';
+  if (variant === 'VARIANT_CPU' || accelerator === 'NONE') {
+    return `CPU${mem}`;
+  }
+  const kind = variant === 'VARIANT_TPU' ? 'TPU' : 'GPU';
+  return `${accelerator} ${kind}${mem}`;
+}
+
+export function createColabRouter({
+  fetchImpl = globalThis.fetch,
+  wsFactory = null,
+  pollIntervalMs = 1800,
+} = {}) {
+  const router = Router();
+  const oauthBusy = new Set();
+  const refreshing = new Map();
+  // Keyed by `${userId}:${runtimeId}`
+  const runtimeCache = new Map();
+  const activeExecutions = new Map();
+
+  router.use((_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
+  // Mutations originate from the configured DayOS frontend (including Vite dev server).
+  router.use((req, _res, next) => {
+    if (['POST', 'DELETE', 'PATCH', 'PUT'].includes(req.method)) {
+      const config = configRequired();
+      if (req.get('origin') !== new URL(config.appUrl).origin) {
+        throw new ColabError('Open this action from DayOS.', 403);
+      }
+    }
+    next();
+  });
+
+  async function exclusiveOAuth(userId, action) {
+    if (oauthBusy.has(userId)) {
+      throw new ColabError('A Google Colab sign-in operation is already running.', 409);
+    }
+    oauthBusy.add(userId);
+    try {
+      return await action();
+    } finally {
+      oauthBusy.delete(userId);
+    }
+  }
+
+  async function fetchRemote(url, options = {}, timeout = 25000) {
+    try {
+      return await fetchImpl(url, {
+        ...options,
+        redirect: 'error',
+        signal: AbortSignal.timeout(timeout),
+      });
+    } catch (err) {
+      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+        throw new ColabError('Google Colab timed out. Please try again.', 504);
+      }
+      throw new ColabError('Google Colab could not be reached. Please try again.', 502);
+    }
+  }
+
+  async function tokenExchange(params) {
+    const config = configRequired();
+    const response = await fetchRemote('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: config.clientId,
+        client_secret: config.clientSecret,
+        ...params,
+      }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.access_token) {
+      throw new ColabError(
+        'Google Colab authorization expired or was revoked. Reconnect Google Colab.',
+        401
+      );
+    }
+    return {
+      ...data,
+      expires_at: Date.now() + Number(data.expires_in || 3600) * 1000,
+    };
+  }
+
+  async function getConnectionRow(userId) {
+    const row = await queryGet('SELECT * FROM colab_connections WHERE user_id = ?', [userId]);
+    if (!row) {
+      throw new ColabError('Connect your Google Colab account first.', 409);
+    }
+    return row;
+  }
+
+  async function getAccessToken(userId, force = false) {
+    const row = await getConnectionRow(userId);
+    const config = configRequired();
+    const tokens = decryptColabTokens(row.tokens_encrypted, userId, config.key);
+    if (!force && tokens.expires_at > Date.now() + 60_000) {
+      return tokens.access_token;
+    }
+    if (refreshing.has(userId)) {
+      return refreshing.get(userId);
+    }
+    if (!tokens.refresh_token) {
+      throw new ColabError('Reconnect Google Colab to keep accessing runtimes.', 401);
+    }
+    const promise = (async () => {
+      const fresh = await tokenExchange({
+        grant_type: 'refresh_token',
+        refresh_token: tokens.refresh_token,
+      });
+      const merged = { ...tokens, ...fresh };
+      const result = await runSql(
+        `UPDATE colab_connections
+         SET tokens_encrypted = ?
+         WHERE user_id = ? AND account_id = ? AND tokens_encrypted = ?`,
+        [
+          encryptColabTokens(merged, userId, config.key),
+          userId,
+          row.account_id,
+          row.tokens_encrypted,
+        ]
+      );
+      if (!result.changes) {
+        throw new ColabError('Your Google Colab connection changed. Reload and try again.', 409);
+      }
+      return merged.access_token;
+    })();
+    refreshing.set(userId, promise);
+    try {
+      return await promise;
+    } finally {
+      refreshing.delete(userId);
+    }
+  }
+
+  async function colabApi(userId, apiPath, { method = 'GET', query = {}, body = undefined, timeout = 30000 } = {}) {
+    const config = configRequired();
+    const url = new URL(apiPath.replace(/^\/+/, ''), COLAB_API_BASE);
+    for (const [k, v] of Object.entries(query)) {
+      if (v !== undefined && v !== '') url.searchParams.set(k, String(v));
+    }
+
+    let response;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const token = await getAccessToken(userId, attempt === 1);
+      const headers = {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+        'X-Colab-Client-Agent': COLAB_AGENT,
+        ...(config.quotaProject ? { 'x-goog-user-project': config.quotaProject } : {}),
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      };
+      response = await fetchRemote(
+        url.href,
+        {
+          method,
+          headers,
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        },
+        timeout
+      );
+      if (response.status !== 401) break;
+    }
+
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw parseGoogleApiErrorMessage(
+        response.status,
+        payload,
+        'Colab could not complete this request.'
+      );
+    }
+    return payload;
+  }
+
+  async function driveApi(userId, urlOrPath, { method = 'GET', query = {}, headers = {}, body = undefined, binary = false, timeout = 30000 } = {}) {
+    const url = urlOrPath.startsWith('https://')
+      ? new URL(urlOrPath)
+      : new URL(urlOrPath.replace(/^\/+/, ''), 'https://www.googleapis.com/drive/v3/');
+    for (const [k, v] of Object.entries(query)) {
+      if (v !== undefined && v !== '') url.searchParams.set(k, String(v));
+    }
+
+    let response;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const token = await getAccessToken(userId, attempt === 1);
+      response = await fetchRemote(
+        url.href,
+        {
+          method,
+          headers: {
+            Authorization: `Bearer ${token}`,
+            ...headers,
+          },
+          ...(body !== undefined ? { body } : {}),
+        },
+        timeout
+      );
+      if (response.status !== 401) break;
+    }
+
+    if (!response.ok) {
+      const payload = await response.json().catch(() => ({}));
+      throw parseGoogleApiErrorMessage(
+        response.status,
+        payload,
+        'Google Drive could not complete this request.'
+      );
+    }
+    return binary ? response : response.json();
+  }
+
+  function closeCachedSocket(cacheKey) {
+    const entry = runtimeCache.get(cacheKey);
+    if (!entry) return;
+    if (entry.ws) {
+      try {
+        entry.ws.removeAllListeners?.();
+        entry.ws.close();
+      } catch {}
+      entry.ws = null;
+      entry.wsReady = false;
+    }
+  }
+
+  function closeUserConnections(userId) {
+    const prefix = `${userId}:`;
+    for (const key of runtimeCache.keys()) {
+      if (key.startsWith(prefix)) {
+        closeCachedSocket(key);
+        runtimeCache.delete(key);
+      }
+    }
+  }
+
+  function cacheRuntimeInfo(userId, rt) {
+    const id = String(rt?.name || '').replace(/^runtimes\//, '');
+    if (!id) return null;
+    const key = `${userId}:${id}`;
+    const prev = runtimeCache.get(key) || {};
+    let nextConn = prev.connectionInfo || null;
+    if (rt?.connectionInfo?.url && rt?.connectionInfo?.token) {
+      const validUrl = validateProxyUrl(rt.connectionInfo.url);
+      const exp = rt.connectionInfo.expireTime
+        ? new Date(rt.connectionInfo.expireTime).getTime()
+        : Date.now() + 3600_000;
+      nextConn = {
+        url: validUrl,
+        token: String(rt.connectionInfo.token),
+        expireTime: rt.connectionInfo.expireTime || new Date(exp).toISOString(),
+        expireTimeMs: Number.isFinite(exp) ? exp : Date.now() + 3600_000,
+      };
+    }
+    const next = {
+      ...prev,
+      id,
+      name: String(rt.name || `runtimes/${id}`),
+      runtimeSpec: rt.runtimeSpec || prev.runtimeSpec,
+      version: rt.version || prev.version || '',
+      connectionInfo: nextConn,
+    };
+    runtimeCache.set(key, next);
+    return next;
+  }
+
+  async function ensureRuntimeConnection(userId, runtimeId, { forceRefresh = false } = {}) {
+    const id = checkedRuntimeId(runtimeId);
+    const key = `${userId}:${id}`;
+    const cached = runtimeCache.get(key);
+    if (
+      !forceRefresh &&
+      cached?.connectionInfo?.url &&
+      cached?.connectionInfo?.token &&
+      Date.now() < cached.connectionInfo.expireTimeMs - TOKEN_REFRESH_SKEW_MS
+    ) {
+      return cached;
+    }
+    const rt = await colabApi(userId, `v1beta/runtimes/${encodeURIComponent(id)}`);
+    const entry = cacheRuntimeInfo(userId, rt);
+    if (!entry?.connectionInfo?.url || !entry?.connectionInfo?.token) {
+      throw new ColabError('Colab runtime connection info is not ready yet.', 503);
+    }
+    return entry;
+  }
+
+  async function jupyterFetch(userId, runtimeId, subPath, { method = 'GET', body = undefined, timeout = 30000 } = {}) {
+    let response;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const entry = await ensureRuntimeConnection(userId, runtimeId, {
+        forceRefresh: attempt === 1,
+      });
+      const url = new URL(subPath.replace(/^\/+/, ''), entry.connectionInfo.url);
+      response = await fetchRemote(
+        url.href,
+        {
+          method,
+          headers: {
+            'X-Colab-Runtime-Proxy-Token': entry.connectionInfo.token,
+            'X-Colab-Client-Agent': COLAB_AGENT,
+            Accept: 'application/json',
+            ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+          },
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        },
+        timeout
+      );
+      if (response.status !== 401 && response.status !== 403) break;
+    }
+    if (!response.ok) {
+      const text = await response.text().catch(() => '');
+      let msg = '';
+      try {
+        msg = JSON.parse(text)?.message || '';
+      } catch {
+        msg = text.slice(0, 200);
+      }
+      throw new ColabError(
+        msg || `Runtime Jupyter proxy returned HTTP ${response.status}.`,
+        response.status === 404 ? 404 : 502
+      );
+    }
+    if (response.status === 204) return null;
+    return response.json().catch(() => ({}));
+  }
+
+  async function ensureKernelSession(userId, runtimeId, sessionPath = 'dayos.ipynb') {
+    const cleanPath = String(sessionPath || 'dayos.ipynb').slice(0, 240) || 'dayos.ipynb';
+    const id = checkedRuntimeId(runtimeId);
+    const cacheKey = `${userId}:${id}`;
+    const cached = runtimeCache.get(cacheKey);
+    if (cached?.kernelId && cached?.sessionPath === cleanPath) {
+      try {
+        await jupyterFetch(userId, id, `api/kernels/${encodeURIComponent(cached.kernelId)}`);
+        return { sessionId: cached.sessionId, kernelId: cached.kernelId, sessionPath: cleanPath };
+      } catch {
+        closeCachedSocket(cacheKey);
+        cached.kernelId = '';
+        cached.sessionId = '';
+      }
+    }
+
+    const sessions = await jupyterFetch(userId, id, 'api/sessions');
+    const existing = Array.isArray(sessions)
+      ? sessions.find((s) => s?.path === cleanPath && s?.kernel?.id) ||
+        sessions.find((s) => s?.kernel?.id)
+      : null;
+
+    let session = existing;
+    if (!session) {
+      session = await jupyterFetch(userId, id, 'api/sessions', {
+        method: 'POST',
+        body: {
+          name: path.posix.basename(cleanPath),
+          path: cleanPath,
+          type: 'notebook',
+          kernel: { name: 'python3' },
+        },
+      });
+    }
+    const kernelId = String(session?.kernel?.id || '');
+    const sessionId = String(session?.id || '');
+    if (!kernelId) {
+      throw new ColabError('Could not start a Python kernel on this Colab runtime.', 502);
+    }
+    const entry = runtimeCache.get(cacheKey) || { id };
+    entry.kernelId = kernelId;
+    entry.sessionId = sessionId;
+    entry.sessionPath = cleanPath;
+    runtimeCache.set(cacheKey, entry);
+    return { sessionId, kernelId, sessionPath: cleanPath };
+  }
+
+  async function ensureKernelSocket(userId, runtimeId, sessionPath = 'dayos.ipynb') {
+    const id = checkedRuntimeId(runtimeId);
+    const cacheKey = `${userId}:${id}`;
+    const { kernelId } = await ensureKernelSession(userId, id, sessionPath);
+    const current = runtimeCache.get(cacheKey);
+
+    if (current?.ws && current.ws.readyState === WebSocket.OPEN && current.wsKernelId === kernelId) {
+      return { ws: current.ws, kernelId, clientSessionId: current.clientSessionId };
+    }
+    closeCachedSocket(cacheKey);
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const entry = await ensureRuntimeConnection(userId, id, { forceRefresh: attempt === 1 });
+      const wsUrl = toWebSocketUrl(
+        entry.connectionInfo.url,
+        `api/kernels/${encodeURIComponent(kernelId)}/channels`
+      );
+      const wsOptions = {
+        headers: {
+          'X-Colab-Runtime-Proxy-Token': entry.connectionInfo.token,
+          'X-Colab-Client-Agent': COLAB_AGENT,
+        },
+      };
+      const ws = wsFactory ? wsFactory(wsUrl, wsOptions) : new WebSocket(wsUrl, wsOptions);
+      const clientSessionId = entry.clientSessionId || crypto.randomUUID();
+
+      try {
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            cleanup();
+            reject(new ColabError('Timed out opening Colab kernel channel.', 504));
+          }, 15000);
+          function cleanup() {
+            clearTimeout(timer);
+            ws.off?.('open', onOpen);
+            ws.off?.('error', onErr);
+            ws.off?.('unexpected-response', onUnexpected);
+          }
+          function onOpen() {
+            cleanup();
+            resolve();
+          }
+          function onErr(err) {
+            cleanup();
+            reject(err);
+          }
+          function onUnexpected(_req, res) {
+            cleanup();
+            const err = new ColabError(
+              `Kernel channel rejected connection (HTTP ${res?.statusCode || 502}).`,
+              res?.statusCode === 401 || res?.statusCode === 403 ? 401 : 502
+            );
+            reject(err);
+          }
+          ws.on('open', onOpen);
+          ws.on('error', onErr);
+          ws.on('unexpected-response', onUnexpected);
+        });
+
+        entry.ws = ws;
+        entry.wsKernelId = kernelId;
+        entry.clientSessionId = clientSessionId;
+        runtimeCache.set(cacheKey, entry);
+
+        ws.on('message', (raw, isBinary) => {
+          if (isBinary) return;
+          let msg;
+          try {
+            msg = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8'));
+          } catch {
+            return;
+          }
+
+          // Reply immediately if notebook code triggers Drive/ephemeral Colab auth request.
+          if (
+            msg?.channel === 'stdin' &&
+            msg?.header?.msg_type === 'colab_request' &&
+            msg?.metadata?.colab_request_type === 'request_auth'
+          ) {
+            const colabMsgId = msg.metadata.colab_msg_id;
+            const reply = {
+              header: {
+                msg_id: crypto.randomUUID(),
+                msg_type: 'input_reply',
+                session: clientSessionId,
+                date: new Date().toISOString(),
+                username: 'username',
+                version: '5.0',
+              },
+              parent_header: {},
+              metadata: {},
+              channel: 'stdin',
+              content: {
+                value: {
+                  type: 'colab_reply',
+                  colab_msg_id: colabMsgId,
+                  error:
+                    'Interactive Drive mount is not supported in DayOS remote runner. Use Drive sync or Runtime Files.',
+                },
+              },
+            };
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify(reply));
+            }
+            const active = activeExecutions.get(cacheKey);
+            if (active) {
+              active.onEvent({
+                type: 'stream',
+                name: 'stderr',
+                text: 'Note: drive.mount() interactive popup is not available inside DayOS remote runner. Use the Drive / Runtime Files controls instead.\n',
+              });
+            }
+            return;
+          }
+
+          const parentId = msg?.parent_header?.msg_id;
+          const active = activeExecutions.get(cacheKey);
+          if (active && parentId && parentId === active.msgId) {
+            active.onMessage(msg);
+          }
+        });
+
+        ws.on('close', () => {
+          const cur = runtimeCache.get(cacheKey);
+          if (cur && cur.ws === ws) {
+            cur.ws = null;
+          }
+          const active = activeExecutions.get(cacheKey);
+          if (active) {
+            active.onClose();
+          }
+        });
+
+        ws.on('error', () => {
+          const active = activeExecutions.get(cacheKey);
+          if (active) {
+            active.onError(new ColabError('Colab kernel WebSocket disconnected.', 502));
+          }
+        });
+
+        return { ws, kernelId, clientSessionId };
+      } catch (err) {
+        try {
+          ws.close();
+        } catch {}
+        if (attempt === 0 && err?.status === 401) {
+          continue;
+        }
+        throw err instanceof ColabError
+          ? err
+          : new ColabError('Could not connect to Colab kernel channel.', 502);
+      }
+    }
+    throw new ColabError('Could not authenticate with Colab kernel channel.', 401);
+  }
+
+  // ---------------- OAUTH ROUTES ----------------
+
+  router.get('/status', async (req, res) => {
+    const config = colabConfig();
+    const row = await queryGet(
+      'SELECT email, scopes, connected_at FROM colab_connections WHERE user_id = ?',
+      [req.user.id]
+    );
+    res.json({
+      configured: Boolean(config),
+      connected: Boolean(row),
+      email: row?.email || '',
+      driveFileEnabled: hasDriveFileScope(row?.scopes),
+      connectedAt: row?.connected_at || '',
+      redirectUri: config?.redirectUri || '',
+      quotaProjectConfigured: Boolean(config?.quotaProject),
+    });
+  });
+
+  router.post('/connect', async (req, res) => {
+    const config = configRequired();
+    const { state, browserToken, verifier, challenge } = createPkceChallenge();
+    const includeDriveFile = req.body?.includeDriveFile !== false;
+    const scopes = [
+      ...BASE_SCOPES,
+      ...(includeDriveFile ? [DRIVE_FILE_SCOPE] : []),
+    ];
+
+    await runSql('DELETE FROM colab_oauth_states WHERE expires_at < ? OR user_id = ?', [
+      Date.now(),
+      req.user.id,
+    ]);
+    await runSql(
+      `INSERT INTO colab_oauth_states
+       (state_hash, user_id, browser_hash, verifier, requested_scopes, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [
+        digest(state),
+        req.user.id,
+        digest(browserToken),
+        verifier,
+        scopes.join(' '),
+        Date.now() + 10 * 60 * 1000,
+      ]
+    );
+    res.cookie(COOKIE, browserToken, {
+      httpOnly: true,
+      secure: new URL(config.redirectUri).protocol === 'https:',
+      sameSite: 'lax',
+      path: COOKIE_PATH,
+      maxAge: 10 * 60 * 1000,
+    });
+    res.json({
+      url: buildGoogleAuthUrl({
+        clientId: config.clientId,
+        redirectUri: config.redirectUri,
+        scopes,
+        state,
+        challenge,
+      }),
+    });
+  });
+
+  router.get('/callback', async (req, res) => {
+    const config = configRequired();
+    const finish = (result) => {
+      const url = new URL(config.appUrl);
+      url.searchParams.set('colab', result);
+      return res.redirect(303, url.href);
+    };
+
+    const state = await queryGet(
+      'SELECT * FROM colab_oauth_states WHERE state_hash = ? AND user_id = ?',
+      [digest(req.query.state || ''), req.user.id]
+    );
+    if (
+      !state ||
+      state.expires_at < Date.now() ||
+      !same(state.browser_hash, digest(req.cookies?.[COOKIE] || ''))
+    ) {
+      return finish('invalid_state');
+    }
+
+    const consumed = await runSql('DELETE FROM colab_oauth_states WHERE state_hash = ?', [
+      state.state_hash,
+    ]);
+    res.clearCookie(COOKIE, { path: COOKIE_PATH });
+    if (!consumed.changes) return finish('invalid_state');
+    if (req.query.error) return finish('denied');
+    if (typeof req.query.code !== 'string') return finish('error');
+
+    try {
+      await exclusiveOAuth(req.user.id, async () => {
+        const tokens = await tokenExchange({
+          grant_type: 'authorization_code',
+          code: req.query.code,
+          redirect_uri: config.redirectUri,
+          code_verifier: state.verifier,
+        });
+        const profileResponse = await fetchRemote(
+          'https://openidconnect.googleapis.com/v1/userinfo',
+          { headers: { Authorization: `Bearer ${tokens.access_token}` } }
+        );
+        if (!profileResponse.ok) throw new ColabError('Google account could not be verified.');
+        const profile = await profileResponse.json();
+        if (!profile.sub || !profile.email || !profile.email_verified) {
+          throw new ColabError('A verified Google email is required.');
+        }
+        if (!hasColabScope(tokens.scope)) {
+          console.error('Colab OAuth missing colaboratory scope:', tokens.scope || '');
+          return finish('permissions');
+        }
+        const previous = await queryGet('SELECT * FROM colab_connections WHERE user_id = ?', [
+          req.user.id,
+        ]);
+        if (!tokens.refresh_token && previous?.account_id === profile.sub) {
+          tokens.refresh_token = decryptColabTokens(
+            previous.tokens_encrypted,
+            req.user.id,
+            config.key
+          ).refresh_token;
+        }
+        if (!tokens.refresh_token) {
+          throw new ColabError('Offline access was not granted.');
+        }
+        await runSql(
+          `INSERT INTO colab_connections
+           (user_id, account_id, email, tokens_encrypted, scopes, connected_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(user_id) DO UPDATE SET
+             account_id = excluded.account_id,
+             email = excluded.email,
+             tokens_encrypted = excluded.tokens_encrypted,
+             scopes = excluded.scopes,
+             connected_at = excluded.connected_at`,
+          [
+            req.user.id,
+            profile.sub,
+            profile.email,
+            encryptColabTokens(tokens, req.user.id, config.key),
+            tokens.scope,
+            new Date().toISOString(),
+          ]
+        );
+      });
+      if (!res.headersSent) return finish('connected');
+    } catch (error) {
+      console.error('Colab OAuth callback error:', error instanceof Error ? error.message : error);
+      if (!res.headersSent) return finish('error');
+    }
+  });
+
+  router.post('/disconnect', async (req, res) =>
+    exclusiveOAuth(req.user.id, async () => {
+      const row = await getConnectionRow(req.user.id);
+      let revoked = false;
+      try {
+        const tokens = decryptColabTokens(row.tokens_encrypted, req.user.id, configRequired().key);
+        const response = await fetchRemote('https://oauth2.googleapis.com/revoke', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ token: tokens.refresh_token || tokens.access_token }),
+        });
+        revoked = response.ok;
+      } catch {}
+      closeUserConnections(req.user.id);
+      await runSql('DELETE FROM colab_connections WHERE user_id = ?', [req.user.id]);
+      await runSql('DELETE FROM colab_oauth_states WHERE user_id = ?', [req.user.id]);
+      res.json({ ok: true, revoked });
+    })
+  );
+
+  // ---------------- RUNTIME LIFECYCLE ----------------
+
+  router.get('/specs', async (req, res) => {
+    const [specsRes, subRes] = await Promise.all([
+      colabApi(req.user.id, 'v1beta/runtimespecs'),
+      colabApi(req.user.id, 'v1beta/subscription').catch(() => ({ tier: '' })),
+    ]);
+    const rawSpecs = Array.isArray(specsRes?.runtimeSpecs) ? specsRes.runtimeSpecs : [];
+    const specs = rawSpecs.map((entry) => ({
+      eligible: Boolean(entry?.eligible),
+      variant: entry?.key?.variant || 'VARIANT_CPU',
+      accelerator: entry?.key?.accelerator || 'NONE',
+      shape: entry?.key?.shape || 'SHAPE_STANDARD',
+      label: specLabel(entry?.key),
+    }));
+    res.json({ specs, tier: subRes?.tier || '' });
+  });
+
+  router.get('/runtimes', async (req, res) => {
+    const data = await colabApi(req.user.id, 'v1beta/runtimes');
+    const raw = Array.isArray(data?.runtimes) ? data.runtimes : [];
+    const runtimes = raw.map((rt) => {
+      const cached = cacheRuntimeInfo(req.user.id, rt);
+      return sanitizeRuntimeSummary(rt, cached);
+    });
+    res.json({ runtimes });
+  });
+
+  router.post('/runtimes', async (req, res) => {
+    const variant = String(req.body?.variant || 'VARIANT_CPU');
+    const accelerator = String(req.body?.accelerator || 'NONE').toUpperCase();
+    const shape = String(req.body?.shape || 'SHAPE_STANDARD');
+    if (!VALID_VARIANTS.has(variant)) {
+      throw new ColabError('Unsupported Colab runtime variant.');
+    }
+    if (!VALID_SHAPES.has(shape)) {
+      throw new ColabError('Unsupported Colab machine shape.');
+    }
+    if (!/^[A-Z0-9_-]{1,32}$/.test(accelerator)) {
+      throw new ColabError('Unsupported Colab accelerator.');
+    }
+
+    const requestId = crypto.randomUUID();
+    let op = await colabApi(req.user.id, 'v1beta/runtimes', {
+      method: 'POST',
+      query: { requestId },
+      body: {
+        runtimeSpec: { variant, accelerator, shape },
+      },
+      timeout: 35000,
+    });
+
+    const maxPolls = 45;
+    for (let i = 0; !op?.done && i < maxPolls; i++) {
+      const opPath = checkedOperationPath(op?.name);
+      await new Promise((r) => setTimeout(r, pollIntervalMs));
+      op = await colabApi(req.user.id, `v1/${opPath}`, { timeout: 25000 });
+    }
+
+    if (!op?.done) {
+      throw new ColabError(
+        'Colab runtime creation is still running. Refresh runtimes in a moment.',
+        504
+      );
+    }
+    if (op.error) {
+      throw formatOperationError(op.error, accelerator);
+    }
+
+    let runtime = op.response || {};
+    if (runtime?.name && !runtime?.connectionInfo?.url) {
+      const id = checkedRuntimeId(runtime.name);
+      runtime = await colabApi(req.user.id, `v1beta/runtimes/${encodeURIComponent(id)}`);
+    }
+    const cached = cacheRuntimeInfo(req.user.id, runtime);
+    res.status(201).json({ runtime: sanitizeRuntimeSummary(runtime, cached) });
+  });
+
+  router.delete('/runtimes/:runtimeId', async (req, res) => {
+    const id = checkedRuntimeId(req.params.runtimeId);
+    const cacheKey = `${req.user.id}:${id}`;
+    closeCachedSocket(cacheKey);
+    runtimeCache.delete(cacheKey);
+    await colabApi(req.user.id, `v1beta/runtimes/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    res.json({ ok: true });
+  });
+
+  // ---------------- EXECUTION & KERNEL CONTROL ----------------
+
+  router.post('/runtimes/:runtimeId/execute', async (req, res) => {
+    const id = checkedRuntimeId(req.params.runtimeId);
+    const code = typeof req.body?.code === 'string' ? req.body.code : '';
+    const sessionPath = String(req.body?.sessionPath || 'dayos.ipynb');
+    if (code.length > MAX_CODE_CHARS) {
+      throw new ColabError('Cell code exceeds maximum length.');
+    }
+
+    const cacheKey = `${req.user.id}:${id}`;
+    if (activeExecutions.has(cacheKey)) {
+      throw new ColabError(
+        'A cell is already running on this runtime. Wait for it to finish or click Interrupt.',
+        409
+      );
+    }
+
+    const { ws, kernelId, clientSessionId } = await ensureKernelSocket(
+      req.user.id,
+      id,
+      sessionPath
+    );
+
+    const msgId = crypto.randomUUID();
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const sendEvent = (payload) => {
+      if (res.writableEnded) return;
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    let finished = false;
+    let gotReply = false;
+    let gotIdle = false;
+    let replyStatus = 'ok';
+    let executionCount = null;
+    let keepaliveTimer = null;
+
+    const cleanup = () => {
+      if (finished) return;
+      finished = true;
+      if (keepaliveTimer) clearInterval(keepaliveTimer);
+      if (activeExecutions.get(cacheKey)?.msgId === msgId) {
+        activeExecutions.delete(cacheKey);
+      }
+      const entry = runtimeCache.get(cacheKey);
+      if (entry) entry.pendingStdin = null;
+    };
+
+    const finishSuccess = () => {
+      if (finished) return;
+      sendEvent({ type: 'done', status: replyStatus, executionCount });
+      cleanup();
+      if (!res.writableEnded) res.end();
+    };
+
+    const finishError = (err) => {
+      if (finished) return;
+      sendEvent({
+        type: 'error',
+        ename: 'ColabConnectionError',
+        evalue: err instanceof Error ? err.message : 'Execution interrupted.',
+        traceback: [],
+      });
+      sendEvent({ type: 'done', status: 'error', executionCount });
+      cleanup();
+      if (!res.writableEnded) res.end();
+    };
+
+    activeExecutions.set(cacheKey, {
+      msgId,
+      onEvent: sendEvent,
+      onClose: () => finishError(new ColabError('Kernel connection closed.', 502)),
+      onError: finishError,
+      onMessage: (msg) => {
+        const channel = msg?.channel;
+        const msgType = msg?.header?.msg_type;
+        const content = msg?.content || {};
+
+        if (channel === 'iopub') {
+          if (msgType === 'stream') {
+            sendEvent({
+              type: 'stream',
+              name: content.name === 'stderr' ? 'stderr' : 'stdout',
+              text: String(content.text || ''),
+            });
+          } else if (msgType === 'execute_result') {
+            executionCount = content.execution_count ?? executionCount;
+            sendEvent({
+              type: 'execute_result',
+              executionCount: content.execution_count ?? null,
+              data: content.data || {},
+              metadata: content.metadata || {},
+            });
+          } else if (msgType === 'display_data' || msgType === 'update_display_data') {
+            sendEvent({
+              type: msgType,
+              data: content.data || {},
+              metadata: content.metadata || {},
+              transient: content.transient || {},
+            });
+          } else if (msgType === 'clear_output') {
+            sendEvent({ type: 'clear_output', wait: Boolean(content.wait) });
+          } else if (msgType === 'error') {
+            sendEvent({
+              type: 'error',
+              ename: String(content.ename || 'Error'),
+              evalue: String(content.evalue || ''),
+              traceback: Array.isArray(content.traceback) ? content.traceback : [],
+            });
+          } else if (msgType === 'status') {
+            const state = String(content.execution_state || '');
+            sendEvent({ type: 'status', state });
+            if (state === 'idle') {
+              gotIdle = true;
+              if (gotReply) finishSuccess();
+            }
+          }
+        } else if (channel === 'shell' && msgType === 'execute_reply') {
+          gotReply = true;
+          replyStatus = String(content.status || 'ok');
+          executionCount = content.execution_count ?? executionCount;
+          if (gotIdle) finishSuccess();
+        } else if (channel === 'stdin' && msgType === 'input_request') {
+          const entry = runtimeCache.get(cacheKey);
+          if (entry) {
+            entry.pendingStdin = { parentHeader: msg.header, clientSessionId };
+          }
+          sendEvent({
+            type: 'stdin_request',
+            prompt: String(content.prompt || ''),
+            password: Boolean(content.password),
+          });
+        }
+      },
+    });
+
+    res.on('close', () => {
+      cleanup();
+    });
+
+    keepaliveTimer = setInterval(() => {
+      if (!res.writableEnded) {
+        res.write(': keepalive\n\n');
+      }
+    }, 20_000);
+
+    sendEvent({ type: 'started', msgId, kernelId });
+
+    const executeRequest = {
+      header: {
+        msg_id: msgId,
+        username: 'dayos',
+        session: clientSessionId,
+        date: new Date().toISOString(),
+        msg_type: 'execute_request',
+        version: '5.3',
+      },
+      parent_header: {},
+      metadata: {},
+      content: {
+        code,
+        silent: false,
+        store_history: true,
+        user_expressions: {},
+        allow_stdin: true,
+        stop_on_error: true,
+      },
+      channel: 'shell',
+      buffers: [],
+    };
+
+    try {
+      ws.send(JSON.stringify(executeRequest));
+    } catch (err) {
+      finishError(err);
+    }
+  });
+
+  router.post('/runtimes/:runtimeId/stdin', async (req, res) => {
+    const id = checkedRuntimeId(req.params.runtimeId);
+    const cacheKey = `${req.user.id}:${id}`;
+    const entry = runtimeCache.get(cacheKey);
+    if (!entry?.ws || entry.ws.readyState !== WebSocket.OPEN || !entry.pendingStdin) {
+      throw new ColabError('No input prompt is currently waiting on this runtime.', 409);
+    }
+    const { parentHeader, clientSessionId } = entry.pendingStdin;
+    entry.pendingStdin = null;
+    entry.ws.send(
+      JSON.stringify({
+        header: {
+          msg_id: crypto.randomUUID(),
+          username: 'dayos',
+          session: clientSessionId,
+          date: new Date().toISOString(),
+          msg_type: 'input_reply',
+          version: '5.3',
+        },
+        parent_header: parentHeader,
+        metadata: {},
+        channel: 'stdin',
+        content: { value: String(req.body?.value ?? '') },
+        buffers: [],
+      })
+    );
+    res.json({ ok: true });
+  });
+
+  router.post('/runtimes/:runtimeId/interrupt', async (req, res) => {
+    const id = checkedRuntimeId(req.params.runtimeId);
+    const { kernelId } = await ensureKernelSession(
+      req.user.id,
+      id,
+      String(req.body?.sessionPath || 'dayos.ipynb')
+    );
+    await jupyterFetch(
+      req.user.id,
+      id,
+      `api/kernels/${encodeURIComponent(kernelId)}/interrupt`,
+      { method: 'POST' }
+    );
+    res.json({ ok: true, kernelId });
+  });
+
+  router.post('/runtimes/:runtimeId/restart', async (req, res) => {
+    const id = checkedRuntimeId(req.params.runtimeId);
+    const cacheKey = `${req.user.id}:${id}`;
+    const { kernelId } = await ensureKernelSession(
+      req.user.id,
+      id,
+      String(req.body?.sessionPath || 'dayos.ipynb')
+    );
+    closeCachedSocket(cacheKey);
+    const active = activeExecutions.get(cacheKey);
+    if (active) {
+      active.onError(new ColabError('Kernel was restarted.', 409));
+    }
+    await jupyterFetch(
+      req.user.id,
+      id,
+      `api/kernels/${encodeURIComponent(kernelId)}/restart`,
+      { method: 'POST' }
+    );
+    res.json({ ok: true, kernelId });
+  });
+
+  // ---------------- RUNTIME FILES ----------------
+
+  router.get('/runtimes/:runtimeId/files', async (req, res) => {
+    const id = checkedRuntimeId(req.params.runtimeId);
+    const dir = String(req.query.path || '')
+      .replace(/^\/+/, '')
+      .replace(/\.\./g, '');
+    const data = await jupyterFetch(
+      req.user.id,
+      id,
+      `api/contents/${dir.split('/').filter(Boolean).map(encodeURIComponent).join('/')}`
+    );
+    const items = Array.isArray(data?.content)
+      ? data.content.map((entry) => ({
+          name: entry.name,
+          path: entry.path,
+          type: entry.type,
+          size: entry.size ?? null,
+          lastModified: entry.last_modified || '',
+        }))
+      : [];
+    res.json({ path: data?.path || '', items });
+  });
+
+  router.post('/runtimes/:runtimeId/files/push-resource', async (req, res) => {
+    const id = checkedRuntimeId(req.params.runtimeId);
+    const fileId = Number(req.body?.fileId);
+    if (!Number.isFinite(fileId) || fileId <= 0) {
+      throw new ColabError('Choose a valid DayOS resource file.');
+    }
+    const file = await queryGet(
+      'SELECT * FROM subject_files WHERE id = ? AND user_id = ?',
+      [fileId, req.user.id]
+    );
+    if (!file) throw new ColabError('DayOS file not found.', 404);
+    if (Number(file.size_bytes) > MAX_RUNTIME_UPLOAD_BYTES) {
+      throw new ColabError('Files larger than 10 MB cannot be pushed directly to Colab runtime.');
+    }
+
+    let bytes = null;
+    const absPath = path.resolve(FILES_ROOT, String(file.stored_path || ''));
+    try {
+      bytes = await fs.readFile(absPath);
+    } catch {}
+    if (!bytes && isS3Configured()) {
+      try {
+        bytes = await s3GetObject(file.stored_path);
+      } catch {}
+    }
+    if (!bytes) {
+      const chunks = await queryAll(
+        'SELECT data FROM subject_file_chunks WHERE file_id = ? ORDER BY chunk_index ASC',
+        [file.id]
+      );
+      if (chunks?.length) {
+        bytes = Buffer.concat(chunks.map((c) => Buffer.from(c.data)));
+      }
+    }
+    if (!bytes) throw new ColabError('File bytes are unavailable.', 404);
+    if (bytes.length > MAX_RUNTIME_UPLOAD_BYTES) {
+      throw new ColabError('Files larger than 10 MB cannot be pushed directly to Colab runtime.');
+    }
+
+    const safeName = path.posix
+      .basename(String(file.original_name || 'resource'))
+      .replace(/[^a-zA-Z0-9._-]/g, '_');
+    const targetPath = String(req.body?.targetName || safeName)
+      .replace(/^\/+/, '')
+      .replace(/\.\./g, '')
+      .replace(/[^a-zA-Z0-9._/-]/g, '_') || safeName;
+
+    await jupyterFetch(
+      req.user.id,
+      id,
+      `api/contents/${targetPath.split('/').filter(Boolean).map(encodeURIComponent).join('/')}`,
+      {
+        method: 'PUT',
+        body: {
+          name: path.posix.basename(targetPath),
+          path: targetPath,
+          type: 'file',
+          format: 'base64',
+          content: bytes.toString('base64'),
+        },
+        timeout: 45000,
+      }
+    );
+
+    res.json({ ok: true, path: targetPath, sizeBytes: bytes.length });
+  });
+
+  // ---------------- GOOGLE DRIVE .IPYNB (drive.file) ----------------
+
+  router.get('/drive/notebooks', async (req, res) => {
+    const row = await getConnectionRow(req.user.id);
+    if (!hasDriveFileScope(row.scopes)) {
+      throw new ColabError(
+        'Enable Google Drive permission when connecting Colab to list or save Drive notebooks.',
+        403
+      );
+    }
+    const q =
+      "(mimeType='application/vnd.google.colaboratory' or mimeType='application/x-ipynb+json' or name contains '.ipynb') and trashed=false";
+    const data = await driveApi(req.user.id, 'files', {
+      query: {
+        q,
+        pageSize: 30,
+        orderBy: 'modifiedTime desc',
+        fields: 'files(id,name,mimeType,modifiedTime,size,webViewLink)',
+      },
+    });
+    const files = (data?.files || []).map((f) => ({
+      id: f.id,
+      name: f.name,
+      mimeType: f.mimeType,
+      modifiedTime: f.modifiedTime || '',
+      size: Number(f.size || 0),
+      colabUrl: safeUrl(`https://colab.research.google.com/drive/${encodeURIComponent(f.id)}`),
+    }));
+    res.json({ files });
+  });
+
+  router.get('/drive/notebooks/:fileId', async (req, res) => {
+    const id = checkedDriveId(req.params.fileId);
+    const [meta, mediaRes] = await Promise.all([
+      driveApi(req.user.id, `files/${encodeURIComponent(id)}`, {
+        query: { fields: 'id,name,mimeType,modifiedTime' },
+      }),
+      driveApi(req.user.id, `files/${encodeURIComponent(id)}`, {
+        query: { alt: 'media' },
+        binary: true,
+      }),
+    ]);
+    const text = await mediaRes.text();
+    let notebook;
+    try {
+      notebook = JSON.parse(text);
+    } catch {
+      throw new ColabError('This Drive file is not valid JSON notebook (.ipynb) data.', 422);
+    }
+    res.json({
+      id: meta.id,
+      name: meta.name || 'notebook.ipynb',
+      modifiedTime: meta.modifiedTime || '',
+      colabUrl: safeUrl(`https://colab.research.google.com/drive/${encodeURIComponent(meta.id)}`),
+      notebook,
+    });
+  });
+
+  router.post('/drive/notebooks', async (req, res) => {
+    const row = await getConnectionRow(req.user.id);
+    if (!hasDriveFileScope(row.scopes)) {
+      throw new ColabError(
+        'Reconnect Colab with Google Drive permission enabled to save notebooks to Drive.',
+        403
+      );
+    }
+    const rawName = String(req.body?.name || 'DayOS Notebook.ipynb').trim() || 'DayOS Notebook.ipynb';
+    const name = rawName.toLowerCase().endsWith('.ipynb') ? rawName : `${rawName}.ipynb`;
+    const notebook = req.body?.notebook;
+    if (!notebook || typeof notebook !== 'object' || !Array.isArray(notebook.cells)) {
+      throw new ColabError('Provide a valid .ipynb notebook object.');
+    }
+    const contentJson = JSON.stringify(notebook, null, 2);
+    const driveFileId = req.body?.driveFileId ? checkedDriveId(req.body.driveFileId) : '';
+
+    let saved;
+    if (driveFileId) {
+      saved = await driveApi(
+        req.user.id,
+        `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(driveFileId)}?uploadType=media&fields=id,name,modifiedTime`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/vnd.google.colaboratory' },
+          body: contentJson,
+        }
+      );
+    } else {
+      const boundary = `dayos-colab-${crypto.randomUUID()}`;
+      const metadataPart = JSON.stringify({
+        name,
+        mimeType: 'application/vnd.google.colaboratory',
+      });
+      const multipartBody = [
+        `--${boundary}`,
+        'Content-Type: application/json; charset=UTF-8',
+        '',
+        metadataPart,
+        `--${boundary}`,
+        'Content-Type: application/vnd.google.colaboratory',
+        '',
+        contentJson,
+        `--${boundary}--`,
+        '',
+      ].join('\r\n');
+      saved = await driveApi(
+        req.user.id,
+        'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,modifiedTime',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
+          body: multipartBody,
+        }
+      );
+    }
+
+    res.status(driveFileId ? 200 : 201).json({
+      id: saved.id,
+      name: saved.name || name,
+      modifiedTime: saved.modifiedTime || '',
+      colabUrl: safeUrl(`https://colab.research.google.com/drive/${encodeURIComponent(saved.id)}`),
+    });
+  });
+
+  router.use((error, _req, res, _next) => {
+    const status = error instanceof ColabError ? error.status : 500;
+    const message =
+      error instanceof ColabError
+        ? error.message
+        : 'Colab could not complete this action. Please try again.';
+    res.status(status).json({ error: message, code: error?.code || '' });
+  });
+
+  return router;
+}

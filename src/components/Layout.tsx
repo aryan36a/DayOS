@@ -5,6 +5,7 @@ import {
   FolderOpen,
   Library,
   BookOpen,
+  Terminal,
   FileCheck2,
   Moon,
   CheckSquare,
@@ -57,6 +58,7 @@ const NAV_ITEMS: { key: PageKey; label: string; icon: React.ComponentType<{ clas
   { key: 'assignments', label: 'Assignments', icon: FolderOpen },
   { key: 'resources', label: 'Resources', icon: Library },
   { key: 'classroom', label: 'Classroom', icon: BookOpen },
+  { key: 'colab', label: 'Colab', icon: Terminal },
   { key: 'exams', label: 'Exams & Marks', icon: FileCheck2 },
   { key: 'sleep', label: 'Sleep', icon: Moon },
   { key: 'todos', label: 'To-Do', icon: CheckSquare },
@@ -116,7 +118,7 @@ export function Layout({
   const primaryMobileKeys: PageKey[] = ['overview', 'college', 'todos', 'expenses'];
   const primaryMobileItems = navItems.filter((item) => primaryMobileKeys.includes(item.key));
   const secondaryMobileItems = navItems.filter((item) => !primaryMobileKeys.includes(item.key));
-  const academicMoreKeys: PageKey[] = ['assignments', 'resources', 'classroom', 'exams', 'semesters'];
+  const academicMoreKeys: PageKey[] = ['assignments', 'resources', 'classroom', 'colab', 'exams', 'semesters'];
   const academicMoreItems = secondaryMobileItems.filter((i) => academicMoreKeys.includes(i.key));
   const systemMoreItems = secondaryMobileItems.filter((i) => !academicMoreKeys.includes(i.key));
   const isSecondaryActive = secondaryMobileItems.some((item) => item.key === page);

@@ -49,6 +49,7 @@ import {
 import { computeAttendanceStats, recalcGoalProgress } from './stats.mjs';
 import { isS3Configured, s3PutObject, s3GetObject, s3DeleteObject } from './s3.mjs';
 import { createClassroomRouter } from './classroom.mjs';
+import { createColabRouter } from './colab.mjs';
 import { safeUrl } from './classroom-data.mjs';
 import {
   flushUsageTracker,
@@ -511,6 +512,11 @@ app.use('/api', (req, res, next) => {
       error: 'Google Classroom account linking is disabled during anonymous profile access.',
     });
   }
+  if (pathOnly.startsWith('/api/integrations/colab') && pathOnly !== '/api/integrations/colab/status') {
+    return res.status(403).json({
+      error: 'Google Colab access and account linking are disabled during anonymous profile access.',
+    });
+  }
   if (req.impersonating?.readOnly && req.method !== 'GET' && req.method !== 'HEAD') {
     return res.status(403).json({
       error: 'Anonymous view is read-only. Enable Edit Mode in the admin bar to make changes.',
@@ -522,6 +528,7 @@ app.use('/api', (req, res, next) => {
 
 app.use('/api', usageTrackingMiddleware);
 app.use('/api/integrations/classroom', createClassroomRouter());
+app.use('/api/integrations/colab', createColabRouter());
 
 // ---------------- CLIENT USAGE TRACKING ----------------
 app.post(
@@ -737,7 +744,10 @@ app.delete('/api/admin/users/:id', requireAdmin, async (req, res) => {
     'usage_daily_user_stats',
     'usage_sessions',
     'classroom_course_settings',
+    'classroom_oauth_states',
     'classroom_connections',
+    'colab_oauth_states',
+    'colab_connections',
     'timetable_day_overrides',
     'subject_files',
     'subject_folders',
@@ -3711,6 +3721,101 @@ app.get('/api/files/:id/content', async (req, res) => {
 
   res.setHeader('Content-Length', String(assembled.length));
   res.send(assembled);
+});
+
+app.put('/api/files/:id/content', async (req, res) => {
+  const userId = req.user.id;
+  const id = Number(req.params.id);
+  const existing = await queryGet('SELECT * FROM subject_files WHERE id = ? AND user_id = ?', [
+    id,
+    userId,
+  ]);
+  if (!existing) return res.status(404).json({ error: 'File not found' });
+
+  const isNotebook =
+    /\.ipynb$/i.test(existing.original_name) ||
+    existing.mime_type === 'application/x-ipynb+json';
+  const isTextEditable =
+    isNotebook ||
+    existing.mime_type.startsWith('text/') ||
+    existing.mime_type === 'application/json' ||
+    /\.(py|txt|md|json|csv|tsv|js|ts|sql|yaml|yml)$/i.test(existing.original_name);
+  if (!isTextEditable) {
+    return res.status(400).json({ error: 'Inline content updates are only supported for notebooks and text files.' });
+  }
+
+  const rawText = typeof req.body?.content === 'string' ? req.body.content : '';
+  const buf = Buffer.from(rawText, 'utf8');
+  if (buf.length > 25 * 1024 * 1024) {
+    return res.status(400).json({ error: 'Updated file exceeds the 25 MB size limit.' });
+  }
+  if (isNotebook) {
+    let parsed;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      return res.status(400).json({ error: 'Notebook content must be valid JSON.' });
+    }
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.cells)) {
+      return res.status(400).json({ error: 'Notebook JSON must contain a cells array.' });
+    }
+  }
+
+  const absPath = resolveSafeFilePath(existing.stored_path);
+  try {
+    fs.mkdirSync(path.dirname(absPath), { recursive: true });
+    await fs.promises.writeFile(absPath, buf);
+  } catch {
+    // Ephemeral/read-only local disk fallback
+  }
+
+  const useS3 = isS3Configured();
+  if (useS3) {
+    await s3PutObject(
+      existing.stored_path,
+      buf,
+      existing.mime_type || 'application/octet-stream'
+    );
+  }
+
+  await withTransaction(async (tx) => {
+    await runSql(
+      'UPDATE subject_files SET size_bytes = ? WHERE id = ? AND user_id = ?',
+      [buf.length, id, userId],
+      tx
+    );
+    if (!useS3) {
+      await runSql('DELETE FROM subject_file_chunks WHERE file_id = ?', [id], tx);
+      if (buf.length === 0) {
+        await runSql(
+          'INSERT INTO subject_file_chunks (file_id, chunk_index, data) VALUES (?, 0, ?)',
+          [id, new Uint8Array(0)],
+          tx
+        );
+      } else {
+        let idx = 0;
+        for (let offset = 0; offset < buf.length; offset += CHUNK_SIZE_BYTES) {
+          const slice = new Uint8Array(buf.subarray(offset, offset + CHUNK_SIZE_BYTES));
+          await runSql(
+            'INSERT INTO subject_file_chunks (file_id, chunk_index, data) VALUES (?, ?, ?)',
+            [id, idx++, slice],
+            tx
+          );
+        }
+      }
+    }
+  });
+
+  const updated = await queryGet(
+    `SELECT f.*, s.name as subject_name, s.code as subject_code, s.color as subject_color,
+            a.title as assignment_title
+     FROM subject_files f
+     JOIN subjects s ON s.id = f.subject_id
+     LEFT JOIN assignments a ON a.id = f.assignment_id
+     WHERE f.id = ?`,
+    [id]
+  );
+  res.json(updated);
 });
 
 app.patch('/api/files/:id', async (req, res) => {

@@ -44,10 +44,19 @@ function ItemCard({ item, course, onImport }: { item: ClassroomItem; course: Cla
       {item.description.length > 180 && <button onClick={() => setExpanded(!expanded)} className="mt-1 text-[11px] text-sky-300 hover:underline">{expanded ? 'Show less' : 'Read full post'}</button>}
     </div>}
     {item.materials.length > 0 && <div className="flex flex-wrap gap-2">
-      {item.materials.map((material) => <a key={material.key} href={material.url} target="_blank" rel="noopener noreferrer"
-        className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-white/[0.08] bg-[#111115] px-2.5 py-1.5 text-[11px] text-zinc-300 hover:border-white/20">
-        {material.type === 'drive' ? <FileText className="h-3 w-3 shrink-0 text-sky-300" /> : <Link2 className="h-3 w-3 shrink-0 text-zinc-500" />}<span className="truncate">{material.title}</span>
-      </a>)}
+      {item.materials.map((material) => {
+        const isColabAttachment =
+          material.type === 'drive' &&
+          Boolean(material.driveId) &&
+          (/\.ipynb$/i.test(material.title) || /colab\.research\.google\.com/i.test(material.url));
+        const href = isColabAttachment
+          ? `https://colab.research.google.com/drive/${encodeURIComponent(material.driveId!)}`
+          : material.url;
+        return <a key={material.key} href={href} target="_blank" rel="noopener noreferrer"
+          className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-white/[0.08] bg-[#111115] px-2.5 py-1.5 text-[11px] text-zinc-300 hover:border-white/20">
+          {material.type === 'drive' ? <FileText className={`h-3 w-3 shrink-0 ${isColabAttachment ? 'text-amber-300' : 'text-sky-300'}`} /> : <Link2 className="h-3 w-3 shrink-0 text-zinc-500" />}<span className="truncate">{material.title}</span>{isColabAttachment && <span className="font-mono text-[9px] text-amber-300">Colab</span>}
+        </a>;
+      })}
     </div>}
     {submission !== undefined && <p className="font-mono text-[11px] text-sky-300">{submission ? `${submission.state.replaceAll('_', ' ')}${submission.late ? ' · Late' : ''}${submission.grade !== null ? ` · Grade ${submission.grade}${item.maxPoints !== null ? `/${item.maxPoints}` : ''}` : ''}` : 'No submission recorded.'}</p>}
     {error && <p role="alert" className="text-xs text-rose-300">{error}</p>}
