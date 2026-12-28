@@ -115,6 +115,26 @@ export type ColabStreamEvent =
   | { type: 'clear_output'; wait?: boolean }
   | { type: 'error'; ename: string; evalue: string; traceback: string[] }
   | { type: 'stdin_request'; prompt: string; password: boolean }
+  | {
+      type: 'colab_upload_request';
+      colabMsgId: number | string;
+      inputId: string;
+      outputId: string;
+      multiple: boolean;
+    }
+  | {
+      type: 'colab_upload_progress';
+      outputId: string;
+      file: string;
+      sentBytes: number;
+      totalBytes: number;
+    }
+  | {
+      type: 'colab_upload_done';
+      outputId: string;
+      cancelled: boolean;
+      files: Array<{ name: string; size: number }>;
+    }
   | { type: 'status'; state: string }
   | { type: 'done'; status: string; executionCount: number | null };
 
@@ -272,6 +292,15 @@ export function createEmptyNotebook(title = 'DayOS Colab Notebook'): NotebookDoc
       },
     ],
   };
+}
+
+export function isColabUploadWidgetHtml(html: string): boolean {
+  const text = String(html || '');
+  return (
+    /id=["']files-[a-zA-Z0-9-]+["']/i.test(text) &&
+    (/Upload widget is only available when the cell has been executed/i.test(text) ||
+      /google\.colab\._files/i.test(text))
+  );
 }
 
 export function isNotebookFileName(name: string, mimeType = ''): boolean {

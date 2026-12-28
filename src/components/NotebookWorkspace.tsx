@@ -21,12 +21,14 @@ import {
   Square,
   Terminal,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, formatBytes } from '../lib/api';
 import {
   COLAB_API,
   executeColabCell,
+  isColabUploadWidgetHtml,
   makeCellId,
   normalizeLines,
   notifyColabStatusChanged,
@@ -56,6 +58,7 @@ interface NotebookWorkspaceProps {
   onDriveSaved?: (saved: { id: string; name: string; colabUrl: string }) => void;
   compact?: boolean;
   onRuntimeChange?: (runtime: ColabRuntime | null, status: ColabStatus | null) => void;
+  onCellExecuted?: () => void;
   extraToolbarActions?: React.ReactNode;
 }
 
@@ -260,14 +263,22 @@ function OutputItem({ output }: { output: NotebookOutput }) {
           />
         </div>
       )}
-      {html && (
-        <iframe
-          sandbox=""
-          title="Notebook HTML output"
-          srcDoc={`<!doctype html><html><head><style>body{margin:0;padding:8px;background:#0b0b0e;color:#e4e4e7;font:12px/1.45 system-ui,sans-serif;}table{border-collapse:collapse;font-size:11px;}th,td{border:1px solid rgba(255,255,255,0.14);padding:4px 8px;text-align:left;}th{background:#18181b;}</style></head><body>${html}</body></html>`}
-          className="h-56 w-full rounded-lg border border-white/[0.08] bg-[#0b0b0e]"
-        />
-      )}
+      {html &&
+        (isColabUploadWidgetHtml(html) ? (
+          <div className="flex items-center gap-2 rounded-lg border border-white/[0.08] bg-[#111115] px-3 py-2 text-xs text-zinc-400">
+            <Upload className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+            <span>
+              Colab file upload widget — run this cell to choose and upload files from your computer.
+            </span>
+          </div>
+        ) : (
+          <iframe
+            sandbox=""
+            title="Notebook HTML output"
+            srcDoc={`<!doctype html><html><head><style>body{margin:0;padding:8px;background:#0b0b0e;color:#e4e4e7;font:12px/1.45 system-ui,sans-serif;}table{border-collapse:collapse;font-size:11px;}th,td{border:1px solid rgba(255,255,255,0.14);padding:4px 8px;text-align:left;}th{background:#18181b;}</style></head><body>${html}</body></html>`}
+            className="h-56 w-full rounded-lg border border-white/[0.08] bg-[#0b0b0e]"
+          />
+        ))}
       {plain && !html && !png && !jpeg && !svg && (
         <pre className="overflow-x-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-sky-200">
           {stripAnsi(plain)}
@@ -290,6 +301,7 @@ export function NotebookWorkspace({
   onDriveSaved,
   compact = false,
   onRuntimeChange,
+  onCellExecuted,
   extraToolbarActions,
 }: NotebookWorkspaceProps) {
   const [status, setStatus] = useState<ColabStatus | null>(null);
@@ -310,6 +322,20 @@ export function NotebookWorkspace({
     password: boolean;
   } | null>(null);
   const [stdinInput, setStdinInput] = useState('');
+  const [uploadPrompt, setUploadPrompt] = useState<{
+    docId: string;
+    cellId: string;
+    colabMsgId: number | string;
+    inputId: string;
+    outputId: string;
+    multiple: boolean;
+    phase: 'picking' | 'uploading' | 'streaming';
+    progressPct: number;
+    statusText: string;
+    selectedNames: string[];
+    error: string;
+  } | null>(null);
+  const [cancellingUpload, setCancellingUpload] = useState(false);
   const [editingMarkdown, setEditingMarkdown] = useState<Record<string, boolean>>({});
   const [savingDayos, setSavingDayos] = useState(false);
   const [savingDrive, setSavingDrive] = useState(false);
@@ -552,6 +578,7 @@ export function NotebookWorkspace({
       });
       setKernelBusyCellId(null);
       setStdinPrompt(null);
+      setUploadPrompt(null);
       setNotice('Kernel restarted.');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not restart kernel.');
@@ -570,6 +597,112 @@ export function NotebookWorkspace({
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to send input.');
+    }
+  }
+
+  async function handleUploadFilesSelected(e: React.ChangeEvent<HTMLInputElement>) {
+    const picked = Array.from(e.target.files || []);
+    e.target.value = '';
+    const activeUpload = uploadPrompt;
+    if (!picked.length || !selectedRuntimeId || !activeUpload) return;
+
+    if (!activeUpload.multiple && picked.length > 1) {
+      setUploadPrompt((prev) =>
+        prev && prev.outputId === activeUpload.outputId
+          ? { ...prev, error: 'Only a single file can be uploaded for this prompt.' }
+          : prev
+      );
+      return;
+    }
+
+    const label =
+      picked.length === 1 ? picked[0].name : `${picked.length} files`;
+    setUploadPrompt((prev) =>
+      prev && prev.outputId === activeUpload.outputId
+        ? {
+            ...prev,
+            phase: 'uploading',
+            progressPct: 0,
+            selectedNames: picked.map((f) => f.name),
+            statusText: `Uploading ${label}...`,
+            error: '',
+          }
+        : prev
+    );
+
+    const fd = new FormData();
+    fd.append('colabMsgId', String(activeUpload.colabMsgId));
+    fd.append('outputId', activeUpload.outputId);
+    for (const file of picked) {
+      fd.append('files', file, file.name);
+    }
+
+    try {
+      await api.upload<{ ok: boolean }>(
+        `${COLAB_API}/runtimes/${encodeURIComponent(selectedRuntimeId)}/upload`,
+        fd,
+        ({ percent }) => {
+          setUploadPrompt((prev) =>
+            prev && prev.outputId === activeUpload.outputId && prev.phase === 'uploading'
+              ? {
+                  ...prev,
+                  progressPct: percent,
+                  statusText: `Uploading ${label} (${percent}%)...`,
+                }
+              : prev
+          );
+        }
+      );
+      setUploadPrompt((prev) =>
+        prev && prev.outputId === activeUpload.outputId && prev.phase === 'uploading'
+          ? {
+              ...prev,
+              phase: 'streaming',
+              progressPct: 0,
+              statusText: `Sending ${label} to Colab kernel...`,
+            }
+          : prev
+      );
+    } catch (err) {
+      setUploadPrompt((prev) =>
+        prev && prev.outputId === activeUpload.outputId
+          ? {
+              ...prev,
+              phase: 'picking',
+              progressPct: 0,
+              statusText: prev.multiple
+                ? 'Choose one or more files from your computer to upload to the Colab runtime.'
+                : 'Choose a file from your computer to upload to the Colab runtime.',
+              error: err instanceof Error ? err.message : 'File upload failed.',
+            }
+          : prev
+      );
+    }
+  }
+
+  async function cancelColabUpload() {
+    const activeUpload = uploadPrompt;
+    if (!selectedRuntimeId || !activeUpload || cancellingUpload) return;
+    setCancellingUpload(true);
+    try {
+      await api.post(
+        `${COLAB_API}/runtimes/${encodeURIComponent(selectedRuntimeId)}/upload-cancel`,
+        {
+          colabMsgId: activeUpload.colabMsgId,
+          outputId: activeUpload.outputId,
+        }
+      );
+    } catch (err) {
+      setUploadPrompt((prev) =>
+        prev && prev.outputId === activeUpload.outputId
+          ? {
+              ...prev,
+              error: err instanceof Error ? err.message : 'Could not cancel upload.',
+            }
+          : prev
+      );
+    } finally {
+      setCancellingUpload(false);
     }
   }
 
@@ -623,6 +756,7 @@ export function NotebookWorkspace({
     setNotice('');
     setKernelBusyCellId(cellId);
     setStdinPrompt(null);
+    setUploadPrompt(null);
     updateCells(
       (cells) =>
         cells.map((c) => (c.id === cellId ? { ...c, outputs: [], execution_count: null } : c)),
@@ -695,6 +829,63 @@ export function NotebookWorkspace({
         );
       } else if (evt.type === 'stdin_request') {
         setStdinPrompt({ cellId, prompt: evt.prompt, password: evt.password });
+      } else if (evt.type === 'colab_upload_request') {
+        appendCellOutput(
+          cellId,
+          (outs) =>
+            outs.filter(
+              (o) =>
+                !(
+                  o.output_type === 'display_data' &&
+                  isColabUploadWidgetHtml(normalizeLines(o.data?.['text/html']))
+                )
+            ),
+          targetDocId
+        );
+        setUploadPrompt({
+          docId: targetDocId,
+          cellId,
+          colabMsgId: evt.colabMsgId,
+          inputId: evt.inputId,
+          outputId: evt.outputId,
+          multiple: evt.multiple,
+          phase: 'picking',
+          progressPct: 0,
+          statusText: evt.multiple
+            ? 'Choose one or more files from your computer to upload to the Colab runtime.'
+            : 'Choose a file from your computer to upload to the Colab runtime.',
+          selectedNames: [],
+          error: '',
+        });
+      } else if (evt.type === 'colab_upload_progress') {
+        const pct =
+          evt.totalBytes > 0
+            ? Math.min(100, Math.round((evt.sentBytes / evt.totalBytes) * 100))
+            : 100;
+        setUploadPrompt((prev) =>
+          prev && prev.outputId === evt.outputId
+            ? {
+                ...prev,
+                phase: 'streaming',
+                progressPct: pct,
+                statusText: `Sending ${evt.file} to Colab kernel (${formatBytes(evt.sentBytes)} / ${formatBytes(evt.totalBytes)})`,
+              }
+            : prev
+        );
+      } else if (evt.type === 'colab_upload_done') {
+        setUploadPrompt((prev) => (prev?.outputId === evt.outputId ? null : prev));
+        if (evt.cancelled) {
+          appendCellOutput(
+            cellId,
+            (outs) => [
+              ...outs,
+              { output_type: 'stream', name: 'stderr', text: 'File upload cancelled.\n' },
+            ],
+            targetDocId
+          );
+        } else {
+          onCellExecuted?.();
+        }
       } else if (evt.type === 'done') {
         if (evt.status === 'error') hadError = true;
         if (evt.executionCount !== null && evt.executionCount !== undefined) {
@@ -716,6 +907,7 @@ export function NotebookWorkspace({
         handleEvent,
         controller.signal
       );
+      onCellExecuted?.();
       return !hadError;
     } catch (e) {
       if ((e as Error)?.name !== 'AbortError') {
@@ -726,6 +918,7 @@ export function NotebookWorkspace({
       abortRef.current = null;
       setKernelBusyCellId(null);
       setStdinPrompt(null);
+      setUploadPrompt(null);
     }
   }
 
@@ -1391,6 +1584,79 @@ export function NotebookWorkspace({
                       Send
                     </button>
                   </form>
+                )}
+
+                {uploadPrompt && uploadPrompt.cellId === cell.id && uploadPrompt.docId === docId && (
+                  <div className="mx-3 mb-3 space-y-2 rounded-lg border border-sky-500/35 bg-sky-500/10 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        {uploadPrompt.phase === 'picking' ? (
+                          <Upload className="h-4 w-4 shrink-0 text-sky-300" />
+                        ) : (
+                          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-sky-300" />
+                        )}
+                        <div>
+                          <p className="text-xs font-semibold text-zinc-100">
+                            {uploadPrompt.multiple
+                              ? 'Upload files to Colab runtime'
+                              : 'Upload a file to Colab runtime'}
+                          </p>
+                          <p className="text-[11px] text-zinc-300">{uploadPrompt.statusText}</p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <label
+                          className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-semibold transition ${
+                            uploadPrompt.phase === 'picking'
+                              ? 'cursor-pointer bg-zinc-100 text-zinc-950 hover:bg-white'
+                              : 'cursor-not-allowed bg-zinc-100/40 text-zinc-950/70'
+                          }`}
+                        >
+                          <Upload className="h-3.5 w-3.5" />
+                          {uploadPrompt.multiple ? 'Choose Files' : 'Choose File'}
+                          <input
+                            type="file"
+                            multiple={uploadPrompt.multiple}
+                            disabled={uploadPrompt.phase !== 'picking'}
+                            onChange={handleUploadFilesSelected}
+                            className="sr-only"
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          onClick={cancelColabUpload}
+                          disabled={cancellingUpload || uploadPrompt.phase === 'uploading'}
+                          className="rounded-lg border border-white/[0.15] bg-[#111115] px-2.5 py-1.5 text-[11px] text-zinc-300 hover:border-white/30 hover:text-zinc-100 disabled:opacity-40"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+
+                    {uploadPrompt.phase !== 'picking' && (
+                      <div className="space-y-1">
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                          <div
+                            className="h-full rounded-full bg-sky-400 transition-all duration-150"
+                            style={{ width: `${Math.max(4, uploadPrompt.progressPct)}%` }}
+                          />
+                        </div>
+                        {uploadPrompt.selectedNames.length > 0 && (
+                          <p className="truncate font-mono text-[10px] text-zinc-400">
+                            {uploadPrompt.selectedNames.join(', ')}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {uploadPrompt.error && (
+                      <p className="flex items-center gap-1.5 text-[11px] text-rose-300">
+                        <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                        <span>{uploadPrompt.error}</span>
+                      </p>
+                    )}
+                  </div>
                 )}
 
                 {cell.cell_type === 'code' && cell.outputs.length > 0 && (

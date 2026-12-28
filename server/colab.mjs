@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Router } from 'express';
+import multer from 'multer';
 import WebSocket from 'ws';
 import { FILES_ROOT, queryAll, queryGet, runSql } from './db.mjs';
 import { isS3Configured, s3GetObject } from './s3.mjs';
@@ -29,7 +30,187 @@ const VALID_VARIANTS = new Set(['VARIANT_CPU', 'VARIANT_GPU', 'VARIANT_TPU']);
 const VALID_SHAPES = new Set(['SHAPE_STANDARD', 'SHAPE_HIGHMEM']);
 const MAX_CODE_CHARS = 1_000_000;
 const MAX_RUNTIME_UPLOAD_BYTES = 10 * 1024 * 1024;
+const UPLOAD_CHUNK_BYTES = 100 * 1024;
+const MAX_COLAB_FILE_UPLOAD_BYTES = 50 * 1024 * 1024;
+const MAX_COLAB_TOTAL_UPLOAD_BYTES = 100 * 1024 * 1024;
 const TOKEN_REFRESH_SKEW_MS = 120_000;
+
+const UPLOAD_START_RE =
+  /^\s*google\.colab\._files\._uploadFiles\(\s*(["'])([^"']+)\1\s*,\s*(["'])([^"']+)\3\s*\)\s*;?\s*$/;
+const UPLOAD_CONTINUE_RE =
+  /^\s*google\.colab\._files\._uploadFilesContinue\(\s*(["'])([^"']+)\1\s*\)\s*;?\s*$/;
+
+const colabUploadMiddleware = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: MAX_COLAB_FILE_UPLOAD_BYTES,
+    files: 20,
+  },
+});
+
+function sanitizeColabUploadFilename(rawName) {
+  let name = String(rawName || 'uploaded_file');
+  if (!/[^\x00-\xff]/.test(name)) {
+    try {
+      const decoded = Buffer.from(name, 'latin1').toString('utf8');
+      if (decoded && !decoded.includes('\ufffd')) name = decoded;
+    } catch {}
+  }
+  const base = path.posix
+    .basename(name.replace(/\\/g, '/'))
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .trim();
+  if (!base || base === '.' || base === '..') return 'uploaded_file';
+  return base.slice(0, 240);
+}
+
+function sendColabReplyMessage(ws, clientSessionId, colabMsgId, payload) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+  ws.send(
+    JSON.stringify({
+      header: {
+        msg_id: crypto.randomUUID(),
+        msg_type: 'input_reply',
+        session: clientSessionId,
+        date: new Date().toISOString(),
+        username: 'username',
+        version: '5.0',
+      },
+      parent_header: {},
+      metadata: {},
+      channel: 'stdin',
+      content: {
+        value: {
+          type: 'colab_reply',
+          colab_msg_id: colabMsgId,
+          ...payload,
+        },
+      },
+      buffers: [],
+    })
+  );
+  return true;
+}
+
+function handleColabRequest({ ws, clientSessionId, active, msg }) {
+  const reqType = String(msg?.metadata?.colab_request_type || '');
+  const colabMsgId = msg?.metadata?.colab_msg_id;
+  const hasMsgId = colabMsgId !== undefined && colabMsgId !== null && colabMsgId !== '';
+  const reqBody = msg?.content?.request;
+
+  if (reqType === 'request_auth') {
+    if (hasMsgId) {
+      sendColabReplyMessage(ws, clientSessionId, colabMsgId, {
+        error:
+          'Interactive Drive mount is not supported in DayOS remote runner. Use Drive sync or Runtime Files.',
+      });
+    }
+    if (active) {
+      active.onEvent({
+        type: 'stream',
+        name: 'stderr',
+        text: 'Note: drive.mount() interactive popup is not available inside DayOS remote runner. Use the Drive / Runtime Files controls instead.\n',
+      });
+    }
+    return;
+  }
+
+  if (reqType === 'cell_javascript_eval') {
+    const script = typeof reqBody?.script === 'string' ? reqBody.script : '';
+    const startMatch = script.match(UPLOAD_START_RE);
+    if (startMatch && active && hasMsgId) {
+      const inputId = startMatch[2];
+      const outputId = startMatch[4];
+      const multiple = active.uploadMultipleByInputId?.get(inputId) ?? true;
+      active.pendingUpload = { colabMsgId, inputId, outputId, multiple };
+      active.onEvent({
+        type: 'colab_upload_request',
+        colabMsgId,
+        inputId,
+        outputId,
+        multiple,
+      });
+      return;
+    }
+
+    const continueMatch = script.match(UPLOAD_CONTINUE_RE);
+    if (continueMatch && active && hasMsgId) {
+      const outputId = continueMatch[2];
+      const uploadState = active.activeUploads?.get(outputId);
+      if (!uploadState || uploadState.fileIndex >= uploadState.files.length) {
+        const doneFiles = uploadState
+          ? uploadState.files.map((f) => ({ name: f.name, size: f.buffer.length }))
+          : [];
+        active.activeUploads?.delete(outputId);
+        sendColabReplyMessage(ws, clientSessionId, colabMsgId, {
+          data: { action: 'complete' },
+        });
+        active.onEvent({
+          type: 'colab_upload_done',
+          outputId,
+          cancelled: false,
+          files: doneFiles,
+        });
+        return;
+      }
+
+      const current = uploadState.files[uploadState.fileIndex];
+      const chunk = current.buffer.subarray(
+        uploadState.offset,
+        uploadState.offset + UPLOAD_CHUNK_BYTES
+      );
+      uploadState.offset += chunk.length;
+      uploadState.sentBytes += chunk.length;
+      uploadState.chunkCount += 1;
+      const fileFinished = uploadState.offset >= current.buffer.length;
+      if (fileFinished) {
+        uploadState.fileIndex += 1;
+        uploadState.offset = 0;
+      }
+      sendColabReplyMessage(ws, clientSessionId, colabMsgId, {
+        data: {
+          action: 'append',
+          file: current.name,
+          data: chunk.toString('base64'),
+        },
+      });
+      if (
+        fileFinished ||
+        uploadState.chunkCount % 4 === 0 ||
+        uploadState.sentBytes === uploadState.totalBytes
+      ) {
+        active.onEvent({
+          type: 'colab_upload_progress',
+          outputId,
+          file: current.name,
+          sentBytes: uploadState.sentBytes,
+          totalBytes: uploadState.totalBytes,
+        });
+      }
+      return;
+    }
+
+    if (hasMsgId) {
+      sendColabReplyMessage(ws, clientSessionId, colabMsgId, {
+        error: 'Arbitrary JavaScript eval_js() is not supported in DayOS remote runner.',
+      });
+    }
+    if (active) {
+      active.onEvent({
+        type: 'stream',
+        name: 'stderr',
+        text: 'Note: arbitrary google.colab.output.eval_js() is not supported in DayOS remote runner.\n',
+      });
+    }
+    return;
+  }
+
+  if (hasMsgId) {
+    sendColabReplyMessage(ws, clientSessionId, colabMsgId, {
+      error: `Colab request "${reqType || 'unknown'}" is not supported in DayOS remote runner.`,
+    });
+  }
+}
 
 export class ColabError extends Error {
   constructor(message, status = 400, code = '') {
@@ -852,45 +1033,20 @@ export function createColabRouter({
           }
           if (!msg || typeof msg !== 'object') return;
 
-          // Reply immediately if notebook code triggers Drive/ephemeral Colab auth request.
           if (
-            msg?.channel === 'stdin' &&
-            msg?.header?.msg_type === 'colab_request' &&
-            msg?.metadata?.colab_request_type === 'request_auth'
+            (msg?.channel === 'iopub' || msg?.channel === 'stdin') &&
+            msg?.header?.msg_type === 'colab_request'
           ) {
-            const colabMsgId = msg.metadata.colab_msg_id;
-            const reply = {
-              header: {
-                msg_id: crypto.randomUUID(),
-                msg_type: 'input_reply',
-                session: clientSessionId,
-                date: new Date().toISOString(),
-                username: 'username',
-                version: '5.0',
-              },
-              parent_header: {},
-              metadata: {},
-              channel: 'stdin',
-              content: {
-                value: {
-                  type: 'colab_reply',
-                  colab_msg_id: colabMsgId,
-                  error:
-                    'Interactive Drive mount is not supported in DayOS remote runner. Use Drive sync or Runtime Files.',
-                },
-              },
-            };
-            if (ws.readyState === WebSocket.OPEN) {
-              ws.send(JSON.stringify(reply));
-            }
+            const parentId = msg?.parent_header?.msg_id;
+            const parentSession = msg?.parent_header?.session;
             const active = activeExecutions.get(cacheKey);
-            if (active) {
-              active.onEvent({
-                type: 'stream',
-                name: 'stderr',
-                text: 'Note: drive.mount() interactive popup is not available inside DayOS remote runner. Use the Drive / Runtime Files controls instead.\n',
-              });
+            if (active && parentId && parentId !== active.msgId) {
+              return;
             }
+            if (!parentId && parentSession && parentSession !== clientSessionId) {
+              return;
+            }
+            handleColabRequest({ ws, clientSessionId, active, msg });
             return;
           }
 
@@ -1352,12 +1508,37 @@ export function createColabRouter({
     let executionCount = null;
     let keepaliveTimer = null;
     let postReplyIdleTimer = null;
+    const activeUploads = new Map();
+    const uploadMultipleByInputId = new Map();
 
-    const cleanup = () => {
+    const executionRecord = {
+      msgId,
+      ws,
+      clientSessionId,
+      pendingUpload: null,
+      activeUploads,
+      uploadMultipleByInputId,
+      onEvent: sendEvent,
+      onClose: () => finishError(new ColabError('Kernel connection closed.', 502)),
+      onError: (err) => finishError(err),
+      onMessage: null,
+    };
+
+    const cleanup = ({ aborted = false } = {}) => {
       if (finished) return;
       finished = true;
       if (keepaliveTimer) clearInterval(keepaliveTimer);
       if (postReplyIdleTimer) clearTimeout(postReplyIdleTimer);
+      if (aborted && executionRecord.pendingUpload && ws.readyState === WebSocket.OPEN) {
+        try {
+          sendColabReplyMessage(ws, clientSessionId, executionRecord.pendingUpload.colabMsgId, {
+            error: 'File upload cancelled because execution stream closed.',
+          });
+        } catch {}
+      }
+      executionRecord.pendingUpload = null;
+      activeUploads.clear();
+      uploadMultipleByInputId.clear();
       if (activeExecutions.get(cacheKey)?.msgId === msgId) {
         activeExecutions.delete(cacheKey);
       }
@@ -1389,81 +1570,93 @@ export function createColabRouter({
       } catch {}
     };
 
-    activeExecutions.set(cacheKey, {
-      msgId,
-      onEvent: sendEvent,
-      onClose: () => finishError(new ColabError('Kernel connection closed.', 502)),
-      onError: finishError,
-      onMessage: (msg) => {
-        const channel = msg?.channel;
-        const msgType = msg?.header?.msg_type;
-        const content = msg?.content || {};
+    executionRecord.onMessage = (msg) => {
+      const channel = msg?.channel;
+      const msgType = msg?.header?.msg_type;
+      const content = msg?.content || {};
 
-        if (channel === 'iopub') {
-          if (msgType === 'stream') {
-            sendEvent({
-              type: 'stream',
-              name: content.name === 'stderr' ? 'stderr' : 'stdout',
-              text: String(content.text || ''),
-            });
-          } else if (msgType === 'execute_result') {
-            executionCount = content.execution_count ?? executionCount;
-            sendEvent({
-              type: 'execute_result',
-              executionCount: content.execution_count ?? null,
-              data: content.data || {},
-              metadata: content.metadata || {},
-            });
-          } else if (msgType === 'display_data' || msgType === 'update_display_data') {
-            sendEvent({
-              type: msgType,
-              data: content.data || {},
-              metadata: content.metadata || {},
-              transient: content.transient || {},
-            });
-          } else if (msgType === 'clear_output') {
-            sendEvent({ type: 'clear_output', wait: Boolean(content.wait) });
-          } else if (msgType === 'error') {
-            sendEvent({
-              type: 'error',
-              ename: String(content.ename || 'Error'),
-              evalue: String(content.evalue || ''),
-              traceback: Array.isArray(content.traceback) ? content.traceback : [],
-            });
-          } else if (msgType === 'status') {
-            const state = String(content.execution_state || '');
-            sendEvent({ type: 'status', state });
-            if (state === 'idle' && (msg?.parent_header?.msg_id === msgId || gotReply)) {
-              gotIdle = true;
-              if (gotReply) finishSuccess();
+      if (channel === 'iopub') {
+        if (msgType === 'stream') {
+          sendEvent({
+            type: 'stream',
+            name: content.name === 'stderr' ? 'stderr' : 'stdout',
+            text: String(content.text || ''),
+          });
+        } else if (msgType === 'execute_result') {
+          executionCount = content.execution_count ?? executionCount;
+          sendEvent({
+            type: 'execute_result',
+            executionCount: content.execution_count ?? null,
+            data: content.data || {},
+            metadata: content.metadata || {},
+          });
+        } else if (msgType === 'display_data' || msgType === 'update_display_data') {
+          const htmlData = content?.data?.['text/html'];
+          const htmlText = Array.isArray(htmlData)
+            ? htmlData.join('')
+            : typeof htmlData === 'string'
+            ? htmlData
+            : '';
+          if (htmlText) {
+            const inputMatch = htmlText.match(
+              /<input\b([^>]*\bid=["'](files-[^"']+)["'][^>]*)>/i
+            );
+            if (inputMatch) {
+              uploadMultipleByInputId.set(inputMatch[2], /\bmultiple\b/i.test(inputMatch[1]));
             }
           }
-        } else if (channel === 'shell' && msgType === 'execute_reply') {
-          gotReply = true;
-          replyStatus = String(content.status || 'ok');
-          executionCount = content.execution_count ?? executionCount;
-          if (gotIdle) {
-            finishSuccess();
-          } else if (!postReplyIdleTimer) {
-            // Fallback in case IOPub idle broadcast is dropped by proxy/ZMQ.
-            postReplyIdleTimer = setTimeout(() => finishSuccess(), 1500);
-          }
-        } else if (channel === 'stdin' && msgType === 'input_request') {
-          const entry = runtimeCache.get(cacheKey);
-          if (entry) {
-            entry.pendingStdin = { parentHeader: msg.header, clientSessionId };
-          }
           sendEvent({
-            type: 'stdin_request',
-            prompt: String(content.prompt || ''),
-            password: Boolean(content.password),
+            type: msgType,
+            data: content.data || {},
+            metadata: content.metadata || {},
+            transient: content.transient || {},
           });
+        } else if (msgType === 'clear_output') {
+          sendEvent({ type: 'clear_output', wait: Boolean(content.wait) });
+        } else if (msgType === 'error') {
+          sendEvent({
+            type: 'error',
+            ename: String(content.ename || 'Error'),
+            evalue: String(content.evalue || ''),
+            traceback: Array.isArray(content.traceback) ? content.traceback : [],
+          });
+        } else if (msgType === 'status') {
+          const state = String(content.execution_state || '');
+          sendEvent({ type: 'status', state });
+          if (state === 'idle' && (msg?.parent_header?.msg_id === msgId || gotReply)) {
+            gotIdle = true;
+            if (gotReply) finishSuccess();
+          }
         }
-      },
-    });
+      } else if (channel === 'shell' && msgType === 'execute_reply') {
+        gotReply = true;
+        replyStatus = String(content.status || 'ok');
+        executionCount = content.execution_count ?? executionCount;
+        if (gotIdle) {
+          finishSuccess();
+        } else if (!postReplyIdleTimer) {
+          // Fallback in case IOPub idle broadcast is dropped by proxy/ZMQ.
+          postReplyIdleTimer = setTimeout(() => finishSuccess(), 1500);
+        }
+      } else if (channel === 'stdin' && msgType === 'input_request') {
+        const entry = runtimeCache.get(cacheKey);
+        if (entry) {
+          entry.pendingStdin = { parentHeader: msg.header, clientSessionId };
+        }
+        sendEvent({
+          type: 'stdin_request',
+          prompt: String(content.prompt || ''),
+          password: Boolean(content.password),
+        });
+      }
+    };
 
-    req.on('aborted', cleanup);
-    res.on('close', cleanup);
+    activeExecutions.set(cacheKey, executionRecord);
+
+    req.on('aborted', () => cleanup({ aborted: true }));
+    res.on('close', () => {
+      if (!res.writableEnded) cleanup({ aborted: true });
+    });
 
     keepaliveTimer = setInterval(() => {
       if (!res.writableEnded && !res.destroyed) {
@@ -1533,8 +1726,132 @@ export function createColabRouter({
     res.json({ ok: true });
   });
 
+  router.post(
+    '/runtimes/:runtimeId/upload',
+    colabUploadMiddleware.array('files', 20),
+    async (req, res) => {
+      const id = checkedRuntimeId(req.params.runtimeId);
+      const cacheKey = `${req.user.id}:${id}`;
+      const active = activeExecutions.get(cacheKey);
+      const pending = active?.pendingUpload;
+      if (!active || !pending) {
+        throw new ColabError('No file upload prompt is currently waiting on this runtime.', 409);
+      }
+
+      const reqMsgId = req.body?.colabMsgId;
+      const reqOutputId = String(req.body?.outputId || '');
+      if (
+        String(pending.colabMsgId) !== String(reqMsgId ?? '') ||
+        (reqOutputId && reqOutputId !== pending.outputId)
+      ) {
+        throw new ColabError('This file upload prompt is no longer active.', 409);
+      }
+
+      const rawFiles = Array.isArray(req.files) ? req.files : [];
+      if (rawFiles.length === 0) {
+        throw new ColabError('Choose at least one file to upload.');
+      }
+      if (!pending.multiple && rawFiles.length > 1) {
+        throw new ColabError('Only a single file can be uploaded for this prompt.');
+      }
+
+      let totalBytes = 0;
+      const preparedFiles = rawFiles.map((file) => {
+        const buf = Buffer.isBuffer(file.buffer) ? file.buffer : Buffer.from(file.buffer || '');
+        totalBytes += buf.length;
+        return {
+          name: sanitizeColabUploadFilename(file.originalname),
+          buffer: buf,
+        };
+      });
+      if (totalBytes > MAX_COLAB_TOTAL_UPLOAD_BYTES) {
+        throw new ColabError('Total upload size exceeds the 100 MB limit.', 413);
+      }
+
+      if (!active.ws || active.ws.readyState !== WebSocket.OPEN) {
+        throw new ColabError('Colab kernel WebSocket is not connected.', 502);
+      }
+
+      active.activeUploads.set(pending.outputId, {
+        files: preparedFiles,
+        fileIndex: 0,
+        offset: 0,
+        totalBytes,
+        sentBytes: 0,
+        chunkCount: 0,
+      });
+      active.pendingUpload = null;
+
+      const sent = sendColabReplyMessage(active.ws, active.clientSessionId, pending.colabMsgId, {
+        data: { action: 'starting' },
+      });
+      if (!sent) {
+        active.activeUploads.delete(pending.outputId);
+        throw new ColabError('Colab kernel WebSocket disconnected before upload could start.', 502);
+      }
+
+      res.json({
+        ok: true,
+        outputId: pending.outputId,
+        files: preparedFiles.map((f) => ({ name: f.name, size: f.buffer.length })),
+      });
+    }
+  );
+
+  router.post('/runtimes/:runtimeId/upload-cancel', async (req, res) => {
+    const id = checkedRuntimeId(req.params.runtimeId);
+    const cacheKey = `${req.user.id}:${id}`;
+    const active = activeExecutions.get(cacheKey);
+    if (!active) {
+      throw new ColabError('No file upload prompt is currently waiting on this runtime.', 409);
+    }
+    const reqOutputId = String(req.body?.outputId || '');
+    const pending = active.pendingUpload;
+    if (
+      pending &&
+      (!reqOutputId || reqOutputId === pending.outputId) &&
+      (req.body?.colabMsgId === undefined ||
+        String(req.body.colabMsgId) === String(pending.colabMsgId))
+    ) {
+      active.pendingUpload = null;
+      sendColabReplyMessage(active.ws, active.clientSessionId, pending.colabMsgId, {
+        data: { action: 'complete' },
+      });
+      active.onEvent({
+        type: 'colab_upload_done',
+        outputId: pending.outputId,
+        cancelled: true,
+        files: [],
+      });
+      return res.json({ ok: true, cancelled: true });
+    }
+
+    if (reqOutputId && active.activeUploads?.has(reqOutputId)) {
+      active.activeUploads.delete(reqOutputId);
+      active.onEvent({
+        type: 'colab_upload_done',
+        outputId: reqOutputId,
+        cancelled: true,
+        files: [],
+      });
+      return res.json({ ok: true, cancelled: true });
+    }
+
+    throw new ColabError('No file upload prompt is currently waiting on this runtime.', 409);
+  });
+
   router.post('/runtimes/:runtimeId/interrupt', async (req, res) => {
     const id = checkedRuntimeId(req.params.runtimeId);
+    const cacheKey = `${req.user.id}:${id}`;
+    const active = activeExecutions.get(cacheKey);
+    if (active?.pendingUpload) {
+      const pending = active.pendingUpload;
+      active.pendingUpload = null;
+      sendColabReplyMessage(active.ws, active.clientSessionId, pending.colabMsgId, {
+        error: 'Upload interrupted by user.',
+      });
+    }
+    active?.activeUploads?.clear?.();
     const { kernelId } = await ensureKernelSession(
       req.user.id,
       id,
@@ -1873,6 +2190,20 @@ export function createColabRouter({
   };
 
   router.use((error, _req, res, _next) => {
+    if (res.headersSent) {
+      if (!res.writableEnded && !res.destroyed) res.end();
+      return;
+    }
+    if (error?.name === 'MulterError') {
+      const status = error.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+      const message =
+        error.code === 'LIMIT_FILE_SIZE'
+          ? 'Uploaded file exceeds the 50 MB size limit.'
+          : error.code === 'LIMIT_FILE_COUNT'
+          ? 'Too many files selected (maximum 20).'
+          : error.message || 'Invalid file upload.';
+      return res.status(status).json({ error: message, code: error.code || '' });
+    }
     const status = error instanceof ColabError ? error.status : 500;
     const message =
       error instanceof ColabError

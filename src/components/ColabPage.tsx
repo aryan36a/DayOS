@@ -839,6 +839,7 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
               loadDriveNotebooks();
             }}
             onRuntimeChange={handleRuntimeChange}
+            onCellExecuted={loadRuntimeFiles}
           />
         </div>
       </div>

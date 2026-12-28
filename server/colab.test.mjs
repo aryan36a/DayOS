@@ -41,6 +41,9 @@ let kernelRestarted = false;
 let lastWsHeaders = null;
 let lastPushedContent = null;
 let wsMode = 'normal';
+let colabUploadMultiple = true;
+let colabUploadReceived = {};
+let lastUnsupportedReply = null;
 let virtualNow = Date.now();
 let colabRouter = null;
 const deletedRuntimeIds = [];
@@ -83,6 +86,14 @@ class MockWebSocket extends EventEmitter {
             metadata: { colab_request_type: 'request_auth', colab_msg_id: 99 },
             content: { request: { authType: 'dfs_ephemeral' } },
           });
+          // Also verify real-world iopub colab_request without parent msg_id is handled.
+          emitMsg({
+            channel: 'iopub',
+            parent_header: { session: parentHeader.session },
+            header: { msg_type: 'colab_request', msg_id: crypto.randomUUID() },
+            metadata: { colab_request_type: 'request_auth', colab_msg_id: 100 },
+            content: { request: { authType: 'auth_user_ephemeral' } },
+          });
           setTimeout(() => {
             emitMsg({
               channel: 'shell',
@@ -97,6 +108,63 @@ class MockWebSocket extends EventEmitter {
               content: { execution_state: 'idle' },
             });
           }, 25);
+          return;
+        }
+
+        if (wsMode === 'colab_eval_unsupported') {
+          emitMsg({
+            channel: 'iopub',
+            parent_header: parentHeader,
+            header: { msg_type: 'colab_request', msg_id: crypto.randomUUID() },
+            metadata: { colab_request_type: 'cell_javascript_eval', colab_msg_id: 55 },
+            content: { request: { script: '1 + 1' } },
+          });
+          setTimeout(() => {
+            emitMsg({
+              channel: 'shell',
+              parent_header: parentHeader,
+              header: { msg_type: 'execute_reply', msg_id: crypto.randomUUID() },
+              content: { status: 'ok', execution_count: 4 },
+            });
+            emitMsg({
+              channel: 'iopub',
+              parent_header: parentHeader,
+              header: { msg_type: 'status', msg_id: crypto.randomUUID() },
+              content: { execution_state: 'idle' },
+            });
+          }, 25);
+          return;
+        }
+
+        if (wsMode === 'files_upload') {
+          colabUploadReceived = {};
+          const uploadUuid = 'test-upload-uuid-1';
+          const inputId = `files-${uploadUuid}`;
+          const outputId = `result-${uploadUuid}`;
+          emitMsg({
+            channel: 'iopub',
+            parent_header: parentHeader,
+            header: { msg_type: 'display_data', msg_id: crypto.randomUUID() },
+            content: {
+              data: {
+                'text/html': `<input type="file" id="${inputId}" name="files[]" ${
+                  colabUploadMultiple ? 'multiple' : ''
+                } disabled /><output id="${outputId}">Upload widget is only available when the cell has been executed in the current browser session. Please rerun this cell to enable.</output>`,
+              },
+              metadata: {},
+            },
+          });
+          emitMsg({
+            channel: 'iopub',
+            parent_header: parentHeader,
+            header: { msg_type: 'colab_request', msg_id: crypto.randomUUID() },
+            metadata: { colab_request_type: 'cell_javascript_eval', colab_msg_id: 1 },
+            content: {
+              request: {
+                script: `google.colab._files._uploadFiles("${inputId}", "${outputId}")`,
+              },
+            },
+          });
           return;
         }
 
@@ -178,6 +246,92 @@ class MockWebSocket extends EventEmitter {
           false
         );
       });
+    } else if (
+      msg.header?.msg_type === 'input_reply' &&
+      msg.content?.value?.type === 'colab_reply'
+    ) {
+      const val = msg.content.value;
+      if (wsMode === 'colab_eval_unsupported') {
+        lastUnsupportedReply = val;
+        return;
+      }
+      if (wsMode === 'files_upload') {
+        const lastExec = [...this.sent]
+          .reverse()
+          .find((m) => m.header?.msg_type === 'execute_request');
+        const parentHeader = lastExec?.header || {};
+        const outputId = 'result-test-upload-uuid-1';
+        const data = val.data || {};
+        if (data.action === 'append' && data.file) {
+          const prev = colabUploadReceived[data.file] || Buffer.alloc(0);
+          colabUploadReceived[data.file] = Buffer.concat([
+            prev,
+            Buffer.from(String(data.data || ''), 'base64'),
+          ]);
+        }
+        queueMicrotask(() => {
+          if (data.action === 'starting' || data.action === 'append') {
+            const nextMsgId = Number(val.colab_msg_id || 0) + 1;
+            this.emit(
+              'message',
+              JSON.stringify({
+                channel: 'iopub',
+                parent_header: parentHeader,
+                header: { msg_type: 'colab_request', msg_id: crypto.randomUUID() },
+                metadata: {
+                  colab_request_type: 'cell_javascript_eval',
+                  colab_msg_id: nextMsgId,
+                },
+                content: {
+                  request: {
+                    script: `google.colab._files._uploadFilesContinue("${outputId}")`,
+                  },
+                },
+              }),
+              false
+            );
+            return;
+          }
+          if (data.action === 'complete') {
+            const names = Object.keys(colabUploadReceived);
+            if (names.length > 0) {
+              this.emit(
+                'message',
+                JSON.stringify({
+                  channel: 'iopub',
+                  parent_header: parentHeader,
+                  header: { msg_type: 'stream', msg_id: crypto.randomUUID() },
+                  content: {
+                    name: 'stdout',
+                    text: names.map((n) => `Saving ${n} to ${n}\n`).join(''),
+                  },
+                }),
+                false
+              );
+            }
+            this.emit(
+              'message',
+              JSON.stringify({
+                channel: 'shell',
+                parent_header: parentHeader,
+                header: { msg_type: 'execute_reply', msg_id: crypto.randomUUID() },
+                content: { status: 'ok', execution_count: 5 },
+              }),
+              false
+            );
+            this.emit(
+              'message',
+              JSON.stringify({
+                channel: 'iopub',
+                parent_header: parentHeader,
+                header: { msg_type: 'status', msg_id: crypto.randomUUID() },
+                content: { execution_state: 'idle' },
+              }),
+              false
+            );
+          }
+        });
+      }
     }
   }
   close() {
@@ -638,6 +792,84 @@ test('executes code over Jupyter WebSocket proxy, handles drive.mount auth and s
   const afterRestartExec = await req('/runtimes/rt-cpu-1/execute', 'POST', { code: 'print("recovered")' }, 1);
   assert.equal(afterRestartExec.status, 200);
   assert.match(await afterRestartExec.text(), /"type":"done","status":"ok"/);
+});
+
+test('supports google.colab.files.upload() multi-chunk streaming, single-file validation, cancel, and unsupported eval_js replies', async () => {
+  // 1. Unsupported eval_js replies with colab_reply error immediately instead of deadlocking
+  wsMode = 'colab_eval_unsupported';
+  lastUnsupportedReply = null;
+  const evalExec = await req('/runtimes/rt-cpu-1/execute', 'POST', { code: 'output.eval_js("1+1")' }, 1);
+  assert.equal(evalExec.status, 200);
+  const evalText = await evalExec.text();
+  assert.match(evalText, /arbitrary google\.colab\.output\.eval_js\(\) is not supported/i);
+  assert.equal(lastUnsupportedReply?.colab_msg_id, 55);
+  assert.match(String(lastUnsupportedReply?.error || ''), /not supported/i);
+
+  // 2. Multi-file upload including >100 KB chunked file, empty 0-byte file, and path-traversal filename sanitization
+  wsMode = 'files_upload';
+  colabUploadMultiple = true;
+  const execPromise = req('/runtimes/rt-cpu-1/execute', 'POST', { code: 'files.upload()' }, 1);
+  await new Promise((r) => setTimeout(r, 30));
+
+  const bigBytes = Buffer.alloc(230 * 1024, 0x41); // >2x 100 KB chunk size
+  const fd = new FormData();
+  fd.append('colabMsgId', '1');
+  fd.append('outputId', 'result-test-upload-uuid-1');
+  fd.append('files', new Blob([bigBytes], { type: 'text/csv' }), '../../subdir/big_data.csv');
+  fd.append('files', new Blob([], { type: 'text/plain' }), 'empty.txt');
+
+  const uploadRes = await fetch(`${base}/runtimes/rt-cpu-1/upload`, {
+    method: 'POST',
+    headers: { Origin: 'http://localhost:5173', 'x-test-user': '1' },
+    body: fd,
+  });
+  assert.equal(uploadRes.status, 200);
+  const uploadJson = await uploadRes.json();
+  assert.equal(uploadJson.ok, true);
+  assert.deepEqual(uploadJson.files, [
+    { name: 'big_data.csv', size: bigBytes.length },
+    { name: 'empty.txt', size: 0 },
+  ]);
+
+  const sseRes = await execPromise;
+  const sseText = await sseRes.text();
+  assert.match(sseText, /"type":"colab_upload_request"/);
+  assert.match(sseText, /"type":"colab_upload_progress"/);
+  assert.match(sseText, /"type":"colab_upload_done","outputId":"result-test-upload-uuid-1","cancelled":false/);
+  assert.match(sseText, /Saving big_data\.csv to big_data\.csv/);
+  assert.match(sseText, /"type":"done","status":"ok"/);
+  assert.equal(colabUploadReceived['big_data.csv'].equals(bigBytes), true);
+  assert.equal(colabUploadReceived['empty.txt'].length, 0);
+
+  // 3. Single-file upload_file() rejects >1 file without losing pendingUpload, then supports Cancel
+  colabUploadMultiple = false;
+  const singleExecPromise = req('/runtimes/rt-cpu-1/execute', 'POST', { code: 'files.upload_file("x.csv")' }, 1);
+  await new Promise((r) => setTimeout(r, 30));
+
+  const twoFilesFd = new FormData();
+  twoFilesFd.append('colabMsgId', '1');
+  twoFilesFd.append('outputId', 'result-test-upload-uuid-1');
+  twoFilesFd.append('files', new Blob(['a'], { type: 'text/plain' }), 'a.txt');
+  twoFilesFd.append('files', new Blob(['b'], { type: 'text/plain' }), 'b.txt');
+  const multiReject = await fetch(`${base}/runtimes/rt-cpu-1/upload`, {
+    method: 'POST',
+    headers: { Origin: 'http://localhost:5173', 'x-test-user': '1' },
+    body: twoFilesFd,
+  });
+  assert.equal(multiReject.status, 400);
+
+  const cancelRes = await req(
+    '/runtimes/rt-cpu-1/upload-cancel',
+    'POST',
+    { colabMsgId: 1, outputId: 'result-test-upload-uuid-1' },
+    1
+  );
+  assert.equal(cancelRes.status, 200);
+  const singleSse = await (await singleExecPromise).text();
+  assert.match(singleSse, /"multiple":false/);
+  assert.match(singleSse, /"type":"colab_upload_done","outputId":"result-test-upload-uuid-1","cancelled":true/);
+  assert.match(singleSse, /"type":"done","status":"ok"/);
+  wsMode = 'normal';
 });
 
 test('supports runtime file push (user-scoped) and Google Drive .ipynb read/write', async () => {
