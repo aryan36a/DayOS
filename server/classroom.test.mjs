@@ -259,3 +259,20 @@ test('disconnect removes credentials but preserves imported content', async () =
   assert.equal((await (await request('/status')).json()).connected, false);
   assert.equal((await db.queryGet('SELECT COUNT(*) AS count FROM subject_files')).count, count.count);
 });
+test('Google canonical student-submissions scope alias satisfies coursework.me.readonly and missing scopes fail cleanly', async () => {
+  const missingFlow = await connect();
+  grantedScopes = 'openid email https://www.googleapis.com/auth/classroom.courses.readonly';
+  assert.match((await completeAuth(missingFlow)).headers.get('location'), /classroom=permissions/);
+  const aliasFlow = await connect();
+  grantedScopes = [
+    'email',
+    'https://www.googleapis.com/auth/classroom.courseworkmaterials.readonly',
+    'https://www.googleapis.com/auth/classroom.announcements.readonly',
+    'https://www.googleapis.com/auth/classroom.student-submissions.me.readonly',
+    'https://www.googleapis.com/auth/classroom.courses.readonly',
+    'https://www.googleapis.com/auth/userinfo.email',
+    'openid',
+  ].join(' ');
+  assert.match((await completeAuth(aliasFlow)).headers.get('location'), /classroom=connected/);
+  assert.equal((await request('/disconnect', {})).status, 200);
+});

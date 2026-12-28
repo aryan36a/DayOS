@@ -8,6 +8,23 @@ const BASE_SCOPES = ['openid', 'email',
   'https://www.googleapis.com/auth/classroom.coursework.me.readonly',
   'https://www.googleapis.com/auth/classroom.courseworkmaterials.readonly',
   'https://www.googleapis.com/auth/classroom.announcements.readonly'];
+// Google's OAuth server normalizes classroom.coursework.me.readonly to classroom.student-submissions.me.readonly.
+const SCOPE_ALIASES = {
+  'https://www.googleapis.com/auth/classroom.coursework.me.readonly': [
+    'https://www.googleapis.com/auth/classroom.coursework.me.readonly',
+    'https://www.googleapis.com/auth/classroom.student-submissions.me.readonly',
+  ],
+  'https://www.googleapis.com/auth/classroom.student-submissions.me.readonly': [
+    'https://www.googleapis.com/auth/classroom.student-submissions.me.readonly',
+    'https://www.googleapis.com/auth/classroom.coursework.me.readonly',
+  ],
+};
+function hasRequiredScopes(scopeValue) {
+  const granted = new Set(String(scopeValue || '').split(/\s+/).filter(Boolean));
+  return BASE_SCOPES
+    .filter((scope) => scope.startsWith('https://'))
+    .every((scope) => (SCOPE_ALIASES[scope] || [scope]).some((candidate) => granted.has(candidate)));
+}
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
 const COOKIE = 'dayos_classroom_oauth';
 const COOKIE_PATH = '/api/integrations/classroom';
@@ -194,8 +211,10 @@ export function createClassroomRouter({ fetchImpl = globalThis.fetch } = {}) {
         if (!profileResponse.ok) throw new ClassroomError('Google account could not be verified.');
         const profile = await profileResponse.json();
         if (!profile.sub || !profile.email || !profile.email_verified) throw new ClassroomError('A verified Google email is required.');
-        const granted = String(tokens.scope || '').split(' ');
-        if (!BASE_SCOPES.filter((scope) => scope.startsWith('https://')).every((scope) => granted.includes(scope))) return finish('permissions');
+        if (!hasRequiredScopes(tokens.scope)) {
+          console.error('Classroom OAuth missing required scopes:', tokens.scope || '');
+          return finish('permissions');
+        }
         const previous = await queryGet('SELECT * FROM classroom_connections WHERE user_id = ?', [req.user.id]);
         if (!tokens.refresh_token && previous?.account_id === profile.sub) {
           tokens.refresh_token = decryptTokens(previous.tokens_encrypted, req.user.id, config.key).refresh_token;
@@ -207,7 +226,10 @@ export function createClassroomRouter({ fetchImpl = globalThis.fetch } = {}) {
         [req.user.id, profile.sub, profile.email, encryptTokens(tokens, req.user.id, config.key), tokens.scope, new Date().toISOString()]);
       });
       if (!res.headersSent) return finish('connected');
-    } catch { if (!res.headersSent) return finish('error'); }
+    } catch (error) {
+      console.error('Classroom OAuth callback error:', error instanceof Error ? error.message : error);
+      if (!res.headersSent) return finish('error');
+    }
   });
   router.post('/disconnect', async (req, res) => exclusive(req.user.id, async () => {
     const row = await connection(req.user.id);

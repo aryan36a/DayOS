@@ -102,7 +102,14 @@ export function ClassroomPage({ semesterId, semesterName, onDataChanged, onNavig
     const params = new URLSearchParams(window.location.search);
     const outcome = params.get('classroom');
     if (outcome) {
-      setNotice(outcome === 'connected' ? 'Google Classroom connected. Choose a course to get started.' : 'Google connection was not completed. Reconnect and approve the Classroom permissions.');
+      const messages: Record<string, string> = {
+        connected: 'Google Classroom connected. Choose a course to get started.',
+        permissions: 'Classroom permissions were incomplete. Reconnect and approve all requested Classroom permissions.',
+        denied: 'Google sign-in was cancelled or denied by your Google account policy.',
+        invalid_state: 'This Google sign-in session expired or did not match this browser. Try connecting again.',
+        error: 'DayOS could not complete the Google connection. Check server logs and OAuth configuration, then try again.',
+      };
+      setNotice(messages[outcome] || 'Google connection was not completed. Reconnect and approve the Classroom permissions.');
       const url = new URL(window.location.href); url.searchParams.delete('classroom');
       window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
     }
