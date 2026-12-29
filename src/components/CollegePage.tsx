@@ -19,12 +19,14 @@ import {
   Download,
   User,
   Repeat,
+  ArrowLeftRight,
 } from 'lucide-react';
 import { api, DAY_NAMES, DAY_SHORT, formatTime12, todayISO } from '../lib/api';
 import { computeAggregateAttendance } from '../lib/attendance';
 import { ProgressRing } from './ProgressRing';
 import { Modal } from './Modal';
 import { MissedReasonModal } from './MissedReasonModal';
+import { ReplaceLectureModal } from './ReplaceLectureModal';
 import type {
   AppSettings,
   AttendanceLog,
@@ -177,6 +179,12 @@ export function CollegePage({
 
   // Missed Reason Modal target
   const [missedTarget, setMissedTarget] = useState<{
+    item: DailyScheduleItem;
+    date: string;
+  } | null>(null);
+
+  // Replace Lecture (one-day override) Modal target
+  const [replaceTarget, setReplaceTarget] = useState<{
     item: DailyScheduleItem;
     date: string;
   } | null>(null);
@@ -337,6 +345,20 @@ export function CollegePage({
     await api.del(`/api/timetable/day-overrides/${date}?semesterId=${semesterId}`);
     await loadAll();
     onDataChanged();
+  }
+
+  async function handleRestoreSlotOverride(item: DailyScheduleItem, dateISO: string) {
+    if (item.slotId === null) return;
+    setActionError('');
+    try {
+      await api.del(
+        `/api/timetable/slot-overrides/${item.slotId}?semesterId=${semesterId}&date=${encodeURIComponent(dateISO)}`
+      );
+      await loadAll();
+      onDataChanged();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Failed to restore original lecture');
+    }
   }
 
   async function handleCreateSubject(e: React.FormEvent) {
@@ -745,6 +767,22 @@ export function CollegePage({
                               Extra
                             </span>
                           )}
+                          {item.isReplaced && (
+                            <span
+                              title={`Replaced ${item.originalSubjectCode ? `${item.originalSubjectCode} · ` : ''}${item.originalSubjectName || ''}${item.replaceNote ? ` (${item.replaceNote})` : ''}`}
+                              className="inline-flex items-center gap-1 rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-300"
+                            >
+                              Replaced · was {item.originalSubjectCode || item.originalSubjectName}
+                              <button
+                                type="button"
+                                onClick={() => handleRestoreSlotOverride(item, selectedDate)}
+                                title="Restore original subject for this day"
+                                className="rounded p-0.5 text-sky-300/80 hover:bg-sky-500/20 hover:text-sky-100"
+                              >
+                                <X className="h-2.5 w-2.5" />
+                              </button>
+                            </span>
+                          )}
                           {!item.isExam && eff === 'not_updated' && (
                             <span className="rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
                               Not Updated
@@ -830,6 +868,21 @@ export function CollegePage({
                           <Ban className="h-3.5 w-3.5" />
                           Cancelled
                         </button>
+                        {item.slotId !== null && (
+                          <button
+                            type="button"
+                            onClick={() => setReplaceTarget({ item, date: selectedDate })}
+                            title={item.isReplaced ? 'Edit replacement for this day' : 'Replace subject for this day'}
+                            className={`col-span-3 inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition sm:col-auto ${
+                              item.isReplaced
+                                ? 'border border-sky-500/35 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25'
+                                : 'border border-white/[0.08] bg-[#111115] text-zinc-400 hover:border-sky-500/30 hover:text-sky-300'
+                            }`}
+                          >
+                            <ArrowLeftRight className="h-3.5 w-3.5" />
+                            <span>{item.isReplaced ? 'Replaced' : 'Replace'}</span>
+                          </button>
+                        )}
                         {item.isExtra && item.logId && (
                           <button
                             onClick={() => handleDeleteLog(item.logId!)}
@@ -1057,6 +1110,14 @@ export function CollegePage({
                                 <div className="mt-1 line-clamp-1 text-[11px] font-medium text-zinc-200">
                                   {item.subjectName}
                                 </div>
+                                {item.isReplaced && (
+                                  <div
+                                    className="mt-0.5 truncate text-[9px] font-medium text-sky-300"
+                                    title={`Replaced ${item.originalSubjectCode ? `${item.originalSubjectCode} · ` : ''}${item.originalSubjectName || ''}${item.replaceNote ? ` (${item.replaceNote})` : ''}`}
+                                  >
+                                    was {item.originalSubjectCode || item.originalSubjectName}
+                                  </div>
+                                )}
                                 <div className="mt-0.5 font-mono text-[10px] text-zinc-500">
                                   {item.startTime}
                                   {item.endTime ? `–${item.endTime}` : ''}
@@ -1115,6 +1176,20 @@ export function CollegePage({
                                   >
                                     —
                                   </button>
+                                  {item.slotId !== null && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setReplaceTarget({ item, date: day.date })}
+                                      title={item.isReplaced ? 'Edit replacement for this day' : 'Replace subject for this day'}
+                                      className={`rounded px-1.5 py-1 transition ${
+                                        item.isReplaced
+                                          ? 'bg-sky-500/20 text-sky-300 hover:bg-sky-500/30'
+                                          : 'bg-white/[0.04] text-zinc-500 hover:text-sky-300'
+                                      }`}
+                                    >
+                                      <ArrowLeftRight className="h-3 w-3" />
+                                    </button>
+                                  )}
                                 </div>
                               </div>
                             );
@@ -1817,6 +1892,20 @@ export function CollegePage({
           const target = missedTarget;
           setMissedTarget(null);
           await markClass(target.item, 'missed', target.date, reason);
+        }}
+      />
+
+      {/* Modal: Replace Lecture for One Day */}
+      <ReplaceLectureModal
+        open={Boolean(replaceTarget)}
+        semesterId={semesterId}
+        date={replaceTarget?.date || selectedDate}
+        item={replaceTarget?.item || null}
+        subjects={subjects}
+        onClose={() => setReplaceTarget(null)}
+        onSaved={async () => {
+          await loadAll();
+          onDataChanged();
         }}
       />
 

@@ -154,6 +154,14 @@ export interface DailyScheduleItem {
   maxMarks?: number;
   obtainedMarks?: number | null;
   replaceMode?: 'overlap' | 'full_day' | 'none';
+  isReplaced?: boolean;
+  originalSubjectId?: number;
+  originalSubjectName?: string;
+  originalSubjectCode?: string;
+  originalSlotType?: string;
+  originalRoom?: string;
+  originalInstructor?: string;
+  replaceNote?: string;
 }
 
 export interface SleepLog {

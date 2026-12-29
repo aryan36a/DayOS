@@ -664,13 +664,13 @@ test('decodes text JSON, default binary, and v1 binary Jupyter WebSocket frames'
   assert.deepEqual(decodeJupyterWsMessage(encodeJupyterV1Binary(sample), true), sample);
 });
 
-test('migrates existing schema v8 and v9 databases cleanly to v11 when initSchema runs', async () => {
+test('migrates existing schema v8 and v9 databases cleanly to v12 when initSchema runs', async () => {
   await db.runSql('DROP TABLE IF EXISTS colab_active_runtimes');
   await db.runSql('DROP TABLE IF EXISTS colab_oauth_states');
   await db.runSql('DROP TABLE IF EXISTS colab_connections');
   await db.setSetting('schema_version', '8');
   await db.initSchema();
-  assert.equal(await db.getSetting('schema_version'), '11');
+  assert.equal(await db.getSetting('schema_version'), '12');
   const tbl = await db.queryGet(
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'colab_active_runtimes'"
   );
@@ -691,7 +691,7 @@ test('migrates existing schema v8 and v9 databases cleanly to v11 when initSchem
   `);
   await db.setSetting('schema_version', '9');
   await db.initSchema();
-  assert.equal(await db.getSetting('schema_version'), '11');
+  assert.equal(await db.getSetting('schema_version'), '12');
   const cols = await db.queryAll('PRAGMA table_info(colab_connections)');
   for (const expectedCol of [
     'last_online_at',

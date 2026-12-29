@@ -760,6 +760,7 @@ app.delete('/api/admin/users/:id', requireAdmin, async (req, res) => {
     'colab_oauth_states',
     'colab_connections',
     'timetable_day_overrides',
+    'timetable_slot_overrides',
     'subject_files',
     'subject_folders',
     'assignments',
@@ -1422,6 +1423,151 @@ app.delete('/api/timetable/day-overrides/:date', async (req, res) => {
   res.json({ ok: true });
 });
 
+// ---------------- TIMETABLE SLOT OVERRIDES (replace one lecture for one day) ----------------
+app.get('/api/timetable/slot-overrides', async (req, res) => {
+  const userId = req.user.id;
+  const sem = await resolveUserSemester(userId, req.query.semesterId);
+  if (!sem) return res.json([]);
+  const date = req.query.date ? String(req.query.date) : null;
+  const sql = date
+    ? `SELECT o.*, s.name as subject_name, s.code as subject_code, s.color as subject_color, s.instructor as subject_instructor
+       FROM timetable_slot_overrides o
+       JOIN subjects s ON s.id = o.subject_id
+       WHERE o.user_id = ? AND o.semester_id = ? AND o.date = ?
+       ORDER BY o.id ASC`
+    : `SELECT o.*, s.name as subject_name, s.code as subject_code, s.color as subject_color, s.instructor as subject_instructor
+       FROM timetable_slot_overrides o
+       JOIN subjects s ON s.id = o.subject_id
+       WHERE o.user_id = ? AND o.semester_id = ?
+       ORDER BY o.date DESC, o.id ASC`;
+  const rows = await queryAll(sql, date ? [userId, sem.id, date] : [userId, sem.id]);
+  res.json(rows);
+});
+
+app.post('/api/timetable/slot-overrides', async (req, res) => {
+  const userId = req.user.id;
+  const {
+    semesterId,
+    slotId,
+    date,
+    subjectId,
+    slotType = '',
+    room = '',
+    instructor = '',
+    note = '',
+  } = req.body || {};
+
+  const sem = await resolveUserSemester(userId, semesterId);
+  if (!sem) return res.status(404).json({ error: 'Semester not found' });
+  if (!slotId || !subjectId) {
+    return res.status(400).json({ error: 'slotId and subjectId are required' });
+  }
+  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(String(date))) {
+    return res.status(400).json({ error: 'Valid YYYY-MM-DD date is required' });
+  }
+
+  const cleanDate = String(date);
+  const cleanSlotId = Number(slotId);
+  const cleanSubjectId = Number(subjectId);
+
+  const slot = await queryGet(
+    'SELECT * FROM timetable_slots WHERE id = ? AND user_id = ? AND semester_id = ?',
+    [cleanSlotId, userId, sem.id]
+  );
+  if (!slot) return res.status(404).json({ error: 'Timetable slot not found' });
+
+  const sub = await queryGet(
+    'SELECT * FROM subjects WHERE id = ? AND user_id = ? AND semester_id = ?',
+    [cleanSubjectId, userId, sem.id]
+  );
+  if (!sub) return res.status(404).json({ error: 'Replacement subject not found in this semester' });
+
+  const cleanSlotType = String(slotType || '').trim();
+  const cleanRoom = String(room || '').trim();
+  const cleanInstructor = String(instructor || '').trim();
+  const cleanNote = String(note || '').trim();
+  const now = new Date().toISOString();
+
+  await withTransaction(async (tx) => {
+    await runSql(
+      `INSERT INTO timetable_slot_overrides
+       (user_id, semester_id, slot_id, date, subject_id, slot_type, room, instructor, note)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id, semester_id, slot_id, date) DO UPDATE SET
+         subject_id = excluded.subject_id,
+         slot_type = excluded.slot_type,
+         room = excluded.room,
+         instructor = excluded.instructor,
+         note = excluded.note`,
+      [userId, sem.id, cleanSlotId, cleanDate, sub.id, cleanSlotType, cleanRoom, cleanInstructor, cleanNote],
+      tx
+    );
+
+    // Keep any already-marked attendance log for (slot_id, date) attributed to the replacement subject
+    await runSql(
+      `UPDATE attendance_logs
+       SET subject_id = ?, slot_type = ?, room = ?, updated_at = ?
+       WHERE user_id = ? AND slot_id = ? AND date = ?`,
+      [
+        sub.id,
+        cleanSlotType || slot.slot_type,
+        cleanRoom !== '' ? cleanRoom : slot.room || '',
+        now,
+        userId,
+        cleanSlotId,
+        cleanDate,
+      ],
+      tx
+    );
+  });
+
+  const saved = await queryGet(
+    `SELECT o.*, s.name as subject_name, s.code as subject_code, s.color as subject_color, s.instructor as subject_instructor
+     FROM timetable_slot_overrides o
+     JOIN subjects s ON s.id = o.subject_id
+     WHERE o.user_id = ? AND o.semester_id = ? AND o.slot_id = ? AND o.date = ?`,
+    [userId, sem.id, cleanSlotId, cleanDate]
+  );
+  res.status(201).json(saved);
+});
+
+app.delete('/api/timetable/slot-overrides/:slotId', async (req, res) => {
+  const userId = req.user.id;
+  const sem = await resolveUserSemester(userId, req.query.semesterId);
+  if (!sem) return res.status(404).json({ error: 'Semester not found' });
+  const date = req.query.date ? String(req.query.date) : '';
+  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return res.status(400).json({ error: 'Valid YYYY-MM-DD date query param is required' });
+  }
+  const cleanSlotId = Number(req.params.slotId);
+  const now = new Date().toISOString();
+
+  await withTransaction(async (tx) => {
+    await runSql(
+      'DELETE FROM timetable_slot_overrides WHERE user_id = ? AND semester_id = ? AND slot_id = ? AND date = ?',
+      [userId, sem.id, cleanSlotId, date],
+      tx
+    );
+
+    const slot = await queryGet(
+      'SELECT * FROM timetable_slots WHERE id = ? AND user_id = ? AND semester_id = ?',
+      [cleanSlotId, userId, sem.id],
+      tx
+    );
+    if (slot) {
+      await runSql(
+        `UPDATE attendance_logs
+         SET subject_id = ?, slot_type = ?, room = ?, updated_at = ?
+         WHERE user_id = ? AND slot_id = ? AND date = ?`,
+        [slot.subject_id, slot.slot_type, slot.room || '', now, userId, cleanSlotId, date],
+        tx
+      );
+    }
+  });
+
+  res.json({ ok: true });
+});
+
 const PALETTE = [
   '#6366f1',
   '#06b6d4',
@@ -1603,33 +1749,67 @@ function slotReplacedByExam(slotStart, slotEnd, exam) {
   return slotStart < exam.end_time && slotEnd > exam.start_time;
 }
 
-function buildDayItems(daySlots, dayLogs, dayExams = []) {
+function buildDayItems(daySlots, dayLogs, dayExams = [], daySlotOverrides = []) {
   const logBySlot = Object.fromEntries(dayLogs.filter((l) => l.slot_id !== null).map((l) => [l.slot_id, l]));
+  const slotOverrideBySlot = Object.fromEntries(daySlotOverrides.map((o) => [o.slot_id, o]));
 
   const activeSlots = daySlots.filter(
     (slot) => !dayExams.some((ex) => slotReplacedByExam(slot.start_time, slot.end_time, ex))
   );
 
-  const scheduled = activeSlots.map((slot) => ({
-    slotId: slot.id,
-    subjectId: slot.subject_id,
-    subjectName: slot.subject_name,
-    subjectCode: slot.subject_code,
-    subjectColor: slot.subject_color,
-    instructor: resolveSlotInstructor(slot),
-    startTime: slot.start_time,
-    endTime: slot.end_time,
-    slotType: slot.slot_type,
-    room: slot.room,
-    status:
-      logBySlot[slot.id]?.status === 'scheduled'
-        ? 'unmarked'
-        : logBySlot[slot.id]?.status || 'unmarked',
-    logId: logBySlot[slot.id]?.id || null,
-    note: logBySlot[slot.id]?.note || '',
-    isExtra: false,
-    isExam: false,
-  }));
+  const scheduled = activeSlots.map((slot) => {
+    const ov = slotOverrideBySlot[slot.id];
+    const log = logBySlot[slot.id];
+    const itemStatus =
+      log?.status === 'scheduled' ? 'unmarked' : log?.status || 'unmarked';
+
+    if (ov) {
+      return {
+        slotId: slot.id,
+        subjectId: ov.subject_id,
+        subjectName: ov.subject_name,
+        subjectCode: ov.subject_code,
+        subjectColor: ov.subject_color,
+        instructor: resolveSlotInstructor(ov),
+        startTime: slot.start_time,
+        endTime: slot.end_time,
+        slotType: ov.slot_type || slot.slot_type,
+        room: ov.room !== '' ? ov.room : slot.room,
+        status: itemStatus,
+        logId: log?.id || null,
+        note: log?.note || '',
+        isExtra: false,
+        isExam: false,
+        isReplaced: true,
+        originalSubjectId: slot.subject_id,
+        originalSubjectName: slot.subject_name,
+        originalSubjectCode: slot.subject_code,
+        originalSlotType: slot.slot_type,
+        originalRoom: slot.room,
+        originalInstructor: resolveSlotInstructor(slot),
+        replaceNote: ov.note || '',
+      };
+    }
+
+    return {
+      slotId: slot.id,
+      subjectId: slot.subject_id,
+      subjectName: slot.subject_name,
+      subjectCode: slot.subject_code,
+      subjectColor: slot.subject_color,
+      instructor: resolveSlotInstructor(slot),
+      startTime: slot.start_time,
+      endTime: slot.end_time,
+      slotType: slot.slot_type,
+      room: slot.room,
+      status: itemStatus,
+      logId: log?.id || null,
+      note: log?.note || '',
+      isExtra: false,
+      isExam: false,
+      isReplaced: false,
+    };
+  });
 
   const extras = dayLogs
     .filter((l) => l.slot_id === null)
@@ -1695,7 +1875,7 @@ app.get('/api/attendance', async (req, res) => {
     );
     const effectiveDayOfWeek = override ? override.source_day_of_week : dayOfWeek;
 
-    const [slots, logs, dayExams] = await Promise.all([
+    const [slots, logs, dayExams, daySlotOverrides] = await Promise.all([
       queryAll(
         `SELECT t.*, s.name as subject_name, s.code as subject_code, s.color as subject_color, s.instructor as subject_instructor
          FROM timetable_slots t
@@ -1720,6 +1900,13 @@ app.get('/api/attendance', async (req, res) => {
          ORDER BY e.start_time ASC`,
         [userId, sem.id, date]
       ),
+      queryAll(
+        `SELECT o.*, s.name as subject_name, s.code as subject_code, s.color as subject_color, s.instructor as subject_instructor
+         FROM timetable_slot_overrides o
+         JOIN subjects s ON s.id = o.subject_id
+         WHERE o.user_id = ? AND o.semester_id = ? AND o.date = ?`,
+        [userId, sem.id, date]
+      ),
     ]);
 
     return res.json({
@@ -1729,7 +1916,8 @@ app.get('/api/attendance', async (req, res) => {
       items: buildDayItems(
         slots.filter((sl) => isSlotActiveOnDate(sl, date)),
         logs,
-        dayExams
+        dayExams,
+        daySlotOverrides
       ),
     });
   }
@@ -1765,7 +1953,7 @@ app.get('/api/attendance/week', async (req, res) => {
     return res.json({ startDate, endDate, days: dates.map((d) => ({ ...d, items: [] })) });
   }
 
-  const [allSlots, weekLogs, weekExams, weekOverrides] = await Promise.all([
+  const [allSlots, weekLogs, weekExams, weekOverrides, weekSlotOverrides] = await Promise.all([
     queryAll(
       `SELECT t.*, s.name as subject_name, s.code as subject_code, s.color as subject_color, s.instructor as subject_instructor
        FROM timetable_slots t
@@ -1794,6 +1982,13 @@ app.get('/api/attendance/week', async (req, res) => {
       'SELECT date, source_day_of_week, note FROM timetable_day_overrides WHERE user_id = ? AND semester_id = ? AND date >= ? AND date <= ?',
       [userId, sem.id, startDate, endDate]
     ),
+    queryAll(
+      `SELECT o.*, s.name as subject_name, s.code as subject_code, s.color as subject_color, s.instructor as subject_instructor
+       FROM timetable_slot_overrides o
+       JOIN subjects s ON s.id = o.subject_id
+       WHERE o.user_id = ? AND o.semester_id = ? AND o.date >= ? AND o.date <= ?`,
+      [userId, sem.id, startDate, endDate]
+    ),
   ]);
 
   const overrideByDate = Object.fromEntries(weekOverrides.map((o) => [o.date, o]));
@@ -1808,7 +2003,8 @@ app.get('/api/attendance/week', async (req, res) => {
       items: buildDayItems(
         allSlots.filter((s) => s.day_of_week === effectiveDow && isSlotActiveOnDate(s, date)),
         weekLogs.filter((l) => l.date === date),
-        weekExams.filter((e) => e.date === date)
+        weekExams.filter((e) => e.date === date),
+        weekSlotOverrides.filter((o) => o.date === date)
       ),
     };
   });
@@ -1953,10 +2149,17 @@ app.post('/api/attendance/mark-day', async (req, res) => {
     return half === 'morning' ? s.start_time < cutoffTime : s.start_time >= cutoffTime;
   });
 
+  const slotOverrides = await queryAll(
+    'SELECT slot_id, subject_id, slot_type, room FROM timetable_slot_overrides WHERE user_id = ? AND semester_id = ? AND date = ?',
+    [userId, sem.id, String(date)]
+  );
+  const slotOverrideBySlot = Object.fromEntries(slotOverrides.map((o) => [o.slot_id, o]));
+
   const now = new Date().toISOString();
   const affected = await withTransaction(async (tx) => {
     let count = 0;
     for (const s of matchingSlots) {
+      const ov = slotOverrideBySlot[s.id];
       const existing = await queryGet(
         'SELECT id FROM attendance_logs WHERE user_id = ? AND slot_id = ? AND date = ?',
         [userId, s.id, date],
@@ -1973,7 +2176,19 @@ app.post('/api/attendance/mark-day', async (req, res) => {
           `INSERT INTO attendance_logs
            (user_id, semester_id, subject_id, slot_id, date, start_time, end_time, slot_type, room, status, is_extra, note, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'cancelled', 0, ?, ?)`,
-          [userId, sem.id, s.subject_id, s.id, date, s.start_time, s.end_time, s.slot_type, s.room || '', label, now],
+          [
+            userId,
+            sem.id,
+            ov ? ov.subject_id : s.subject_id,
+            s.id,
+            date,
+            s.start_time,
+            s.end_time,
+            ov?.slot_type || s.slot_type,
+            ov && ov.room !== '' ? ov.room : s.room || '',
+            label,
+            now,
+          ],
           tx
         );
       }
@@ -2062,16 +2277,27 @@ app.post('/api/attendance/mark', async (req, res) => {
 
   if (slotId) {
     const slot = await queryGet(
-      'SELECT id FROM timetable_slots WHERE id = ? AND user_id = ?',
+      'SELECT * FROM timetable_slots WHERE id = ? AND user_id = ?',
       [Number(slotId), userId]
     );
     if (!slot) return res.status(404).json({ error: 'Timetable slot not found' });
+
+    const ov = await queryGet(
+      'SELECT subject_id, slot_type, room FROM timetable_slot_overrides WHERE user_id = ? AND semester_id = ? AND slot_id = ? AND date = ?',
+      [userId, sem.id, Number(slotId), date]
+    );
+    const effectiveSubjectId = ov ? ov.subject_id : slot.subject_id;
+    const effectiveSlotType = ov?.slot_type || slot.slot_type || slotType;
+    const effectiveRoom = ov && ov.room !== '' ? ov.room : slot.room || room;
 
     const upserted = await queryGet(
       `INSERT INTO attendance_logs
        (user_id, semester_id, subject_id, slot_id, date, start_time, end_time, slot_type, room, status, is_extra, note, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(slot_id, date) WHERE slot_id IS NOT NULL DO UPDATE SET
+         subject_id = excluded.subject_id,
+         slot_type = excluded.slot_type,
+         room = excluded.room,
          status = excluded.status,
          note = excluded.note,
          updated_at = excluded.updated_at
@@ -2079,13 +2305,13 @@ app.post('/api/attendance/mark', async (req, res) => {
       [
         userId,
         sem.id,
-        sub.id,
+        effectiveSubjectId,
         Number(slotId),
         date,
         startTime,
         endTime,
-        slotType,
-        room,
+        effectiveSlotType,
+        effectiveRoom,
         status,
         isExtra ? 1 : 0,
         note,
@@ -4008,6 +4234,7 @@ app.get('/api/export', async (req, res) => {
     semesters,
     subjects,
     timetable_slots,
+    timetable_slot_overrides,
     attendance_logs,
     todos,
     habits,
@@ -4027,6 +4254,7 @@ app.get('/api/export', async (req, res) => {
     queryAll('SELECT * FROM semesters WHERE user_id = ? ORDER BY sem_number ASC', [userId]),
     queryAll('SELECT * FROM subjects WHERE user_id = ? ORDER BY id ASC', [userId]),
     queryAll('SELECT * FROM timetable_slots WHERE user_id = ? ORDER BY id ASC', [userId]),
+    queryAll('SELECT * FROM timetable_slot_overrides WHERE user_id = ? ORDER BY id ASC', [userId]),
     queryAll('SELECT * FROM attendance_logs WHERE user_id = ? ORDER BY id ASC', [userId]),
     queryAll('SELECT * FROM todos WHERE user_id = ? ORDER BY id ASC', [userId]),
     queryAll('SELECT * FROM habits WHERE user_id = ? ORDER BY id ASC', [userId]),
@@ -4070,6 +4298,7 @@ app.get('/api/export', async (req, res) => {
     semesters,
     subjects,
     timetable_slots,
+    timetable_slot_overrides,
     attendance_logs,
     todos,
     habits,
@@ -4104,6 +4333,7 @@ app.post('/api/import', async (req, res) => {
       'habits',
       'todos',
       'attendance_logs',
+      'timetable_slot_overrides',
       'timetable_slots',
       'exams',
       'subjects',
@@ -4161,6 +4391,29 @@ app.post('/api/import', async (req, res) => {
         tx
       );
       slotMap.set(r.id, info.lastInsertRowid);
+    }
+
+    for (const r of data.timetable_slot_overrides || []) {
+      const mappedSem = semMap.get(r.semester_id);
+      const mappedSlot = slotMap.get(r.slot_id);
+      const mappedSub = subMap.get(r.subject_id);
+      if (!mappedSem || !mappedSlot || !mappedSub) continue;
+      await runSql(
+        'INSERT INTO timetable_slot_overrides (user_id, semester_id, slot_id, date, subject_id, slot_type, room, instructor, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+          userId,
+          mappedSem,
+          mappedSlot,
+          r.date,
+          mappedSub,
+          r.slot_type || '',
+          r.room || '',
+          r.instructor || '',
+          r.note || '',
+          r.created_at || new Date().toISOString(),
+        ],
+        tx
+      );
     }
 
     for (const r of data.attendance_logs || []) {
@@ -4518,12 +4771,21 @@ app.get('/api/overview', async (req, res) => {
   ]);
 
   // Daily schedule
-  const dayOverride = semId
-    ? await queryGet(
-        'SELECT source_day_of_week, note FROM timetable_day_overrides WHERE user_id = ? AND semester_id = ? AND date = ?',
-        [userId, semId, date]
-      )
-    : null;
+  const [dayOverride, daySlotOverrides] = semId
+    ? await Promise.all([
+        queryGet(
+          'SELECT source_day_of_week, note FROM timetable_day_overrides WHERE user_id = ? AND semester_id = ? AND date = ?',
+          [userId, semId, date]
+        ),
+        queryAll(
+          `SELECT o.*, s.name as subject_name, s.code as subject_code, s.color as subject_color, s.instructor as subject_instructor
+           FROM timetable_slot_overrides o
+           JOIN subjects s ON s.id = o.subject_id
+           WHERE o.user_id = ? AND o.semester_id = ? AND o.date = ?`,
+          [userId, semId, date]
+        ),
+      ])
+    : [null, []];
   const effectiveDayOfWeek = dayOverride ? dayOverride.source_day_of_week : dayOfWeek;
   const daySlots = semSlots.filter(
     (s) => s.day_of_week === effectiveDayOfWeek && isSlotActiveOnDate(s, date)
@@ -4533,7 +4795,7 @@ app.get('/api/overview', async (req, res) => {
     date,
     dayOfWeek,
     override: dayOverride ? { sourceDayOfWeek: dayOverride.source_day_of_week, note: dayOverride.note } : null,
-    items: buildDayItems(daySlots, dayLogs, dayExams),
+    items: buildDayItems(daySlots, dayLogs, dayExams, daySlotOverrides),
   };
 
   // Subjects + attendance stats
@@ -4673,7 +4935,7 @@ app.get('/api/college', async (req, res) => {
     });
   }
 
-  const [subjects, slots, semLogs, exams, dayOverrides] = await Promise.all([
+  const [subjects, slots, semLogs, exams, dayOverrides, slotOverrides] = await Promise.all([
     queryAll('SELECT * FROM subjects WHERE user_id = ? AND semester_id = ? ORDER BY name ASC', [
       userId,
       sem.id,
@@ -4705,6 +4967,13 @@ app.get('/api/college', async (req, res) => {
     queryAll(
       'SELECT id, date, source_day_of_week, note, created_at FROM timetable_day_overrides WHERE user_id = ? AND semester_id = ? ORDER BY date DESC',
       [userId, sem.id]
+    ),
+    queryAll(
+      `SELECT o.*, s.name as subject_name, s.code as subject_code, s.color as subject_color, s.instructor as subject_instructor
+       FROM timetable_slot_overrides o
+       JOIN subjects s ON s.id = o.subject_id
+       WHERE o.user_id = ? AND o.semester_id = ? AND (o.date = ? OR (o.date >= ? AND o.date <= ?))`,
+      [userId, sem.id, date, weekStart, weekEnd]
     ),
   ]);
 
@@ -4748,7 +5017,8 @@ app.get('/api/college', async (req, res) => {
     items: buildDayItems(
       slots.filter((s) => s.day_of_week === dailyEffectiveDow && isSlotActiveOnDate(s, date)),
       sortedDayLogs,
-      exams.filter((e) => e.date === date)
+      exams.filter((e) => e.date === date),
+      slotOverrides.filter((o) => o.date === date)
     ),
   };
 
@@ -4767,7 +5037,8 @@ app.get('/api/college', async (req, res) => {
           semLogs
             .filter((l) => l.date === wd.date)
             .sort((a, b) => String(a.start_time).localeCompare(String(b.start_time))),
-          exams.filter((e) => e.date === wd.date)
+          exams.filter((e) => e.date === wd.date),
+          slotOverrides.filter((o) => o.date === wd.date)
         ),
       };
     }),

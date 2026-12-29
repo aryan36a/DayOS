@@ -126,6 +126,8 @@ const ROUTE_FEATURE_RULES = [
   ['POST', '/api/timetable/import', 'timetable_imported'],
   ['POST', '/api/timetable/day-overrides', 'day_override_saved'],
   ['DELETE', '/api/timetable/day-overrides/:date', 'day_override_deleted'],
+  ['POST', '/api/timetable/slot-overrides', 'slot_override_saved'],
+  ['DELETE', '/api/timetable/slot-overrides/:slotId', 'slot_override_deleted'],
   ['GET', '/api/assignments', 'assignments_loaded'],
   ['POST', '/api/assignments', 'assignment_created'],
   ['PATCH', '/api/assignments/:id', 'assignment_updated'],

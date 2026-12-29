@@ -17,11 +17,13 @@ import {
   FolderOpen,
   Paperclip,
   User,
+  ArrowLeftRight,
 } from 'lucide-react';
 import { api, currentMonthISO, DAY_NAMES, formatINR, formatTime12, todayISO } from '../lib/api';
 import { computeAggregateAttendance } from '../lib/attendance';
 import { ProgressRing } from './ProgressRing';
 import { MissedReasonModal } from './MissedReasonModal';
+import { ReplaceLectureModal } from './ReplaceLectureModal';
 import type {
   AppSettings,
   Assignment,
@@ -82,6 +84,7 @@ export function OverviewPage({
   const [expError, setExpError] = useState('');
   const [attError, setAttError] = useState('');
   const [missedTarget, setMissedTarget] = useState<DailyScheduleItem | null>(null);
+  const [replaceTarget, setReplaceTarget] = useState<DailyScheduleItem | null>(null);
   const loadSeqRef = useRef(0);
 
   const load = useCallback(async () => {
@@ -416,9 +419,19 @@ export function OverviewPage({
                         style={{ backgroundColor: item.subjectColor }}
                       />
                       <div className="min-w-0 flex-1">
-                        <div className="truncate text-xs font-medium text-zinc-100">
-                          {item.subjectCode ? `${item.subjectCode} · ` : ''}
-                          {item.subjectName}
+                        <div className="flex items-center gap-1.5 truncate text-xs font-medium text-zinc-100">
+                          <span className="truncate">
+                            {item.subjectCode ? `${item.subjectCode} · ` : ''}
+                            {item.subjectName}
+                          </span>
+                          {item.isReplaced && (
+                            <span
+                              title={`Replaced ${item.originalSubjectCode ? `${item.originalSubjectCode} · ` : ''}${item.originalSubjectName || ''}${item.replaceNote ? ` (${item.replaceNote})` : ''}`}
+                              className="shrink-0 rounded bg-sky-500/15 px-1.5 py-0.5 text-[9px] font-medium text-sky-300"
+                            >
+                              was {item.originalSubjectCode || item.originalSubjectName}
+                            </span>
+                          )}
                         </div>
                         <div className="truncate font-mono text-[10px] text-zinc-500">
                           {formatTime12(item.startTime)}
@@ -480,6 +493,20 @@ export function OverviewPage({
                         >
                           <Ban className="h-3.5 w-3.5" />
                         </button>
+                        {item.slotId !== null && (
+                          <button
+                            type="button"
+                            onClick={() => setReplaceTarget(item)}
+                            title={item.isReplaced ? 'Edit replacement for today' : 'Replace subject for today'}
+                            className={`rounded-md p-1.5 transition ${
+                              item.isReplaced
+                                ? 'bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/40'
+                                : 'bg-white/[0.04] text-zinc-500 hover:text-sky-300'
+                            }`}
+                          >
+                            <ArrowLeftRight className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -823,6 +850,19 @@ export function OverviewPage({
           const item = missedTarget;
           setMissedTarget(null);
           await markClass(item, 'missed', reason);
+        }}
+      />
+
+      <ReplaceLectureModal
+        open={Boolean(replaceTarget)}
+        semesterId={semesterId}
+        date={today}
+        item={replaceTarget}
+        subjects={subjects}
+        onClose={() => setReplaceTarget(null)}
+        onSaved={async () => {
+          await load();
+          onDataChanged();
         }}
       />
     </div>

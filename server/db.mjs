@@ -224,7 +224,7 @@ export async function seedUserDefaults(userId, displayName = 'Student', tx = nul
   }
 }
 
-const SCHEMA_VERSION = '11';
+const SCHEMA_VERSION = '12';
 
 export async function closeDb() {
   try {
@@ -335,6 +335,24 @@ export async function initSchema() {
 
     CREATE INDEX IF NOT EXISTS idx_day_overrides_lookup
       ON timetable_day_overrides(user_id, semester_id, date);
+
+    CREATE TABLE IF NOT EXISTS timetable_slot_overrides (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL DEFAULT 1,
+      semester_id INTEGER NOT NULL REFERENCES semesters(id) ON DELETE CASCADE,
+      slot_id INTEGER NOT NULL REFERENCES timetable_slots(id) ON DELETE CASCADE,
+      date TEXT NOT NULL,
+      subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+      slot_type TEXT NOT NULL DEFAULT '',
+      room TEXT NOT NULL DEFAULT '',
+      instructor TEXT NOT NULL DEFAULT '',
+      note TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(user_id, semester_id, slot_id, date)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_slot_overrides_lookup
+      ON timetable_slot_overrides(user_id, semester_id, date);
 
     CREATE TABLE IF NOT EXISTS attendance_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,

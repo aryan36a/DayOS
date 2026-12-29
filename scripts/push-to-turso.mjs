@@ -44,6 +44,7 @@ const tables = [
   'subject_files',
   'subject_file_chunks',
   'timetable_day_overrides',
+  'timetable_slot_overrides',
   'classroom_connections',
   'classroom_course_settings',
   'usage_sessions',
