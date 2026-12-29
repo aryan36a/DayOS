@@ -1118,7 +1118,7 @@ app.get('/api/subjects', async (req, res) => {
   const userId = req.user.id;
   const sem = await resolveUserSemester(userId, req.query.semesterId);
   if (!sem) return res.json([]);
-  const [subjects, logs, slotCounts] = await Promise.all([
+  const [subjects, logs, allSlots] = await Promise.all([
     queryAll('SELECT * FROM subjects WHERE user_id = ? AND semester_id = ? ORDER BY name ASC', [
       userId,
       sem.id,
@@ -1132,12 +1132,18 @@ app.get('/api/subjects', async (req, res) => {
       [userId, sem.id]
     ),
     queryAll(
-      'SELECT subject_id, COUNT(*) as c FROM timetable_slots WHERE user_id = ? AND semester_id = ? GROUP BY subject_id',
+      'SELECT subject_id, effective_from, effective_to FROM timetable_slots WHERE user_id = ? AND semester_id = ?',
       [userId, sem.id]
     ),
   ]);
+  const todayStr = toLocalDateStr(new Date());
   const logMap = Object.fromEntries(logs.map((r) => [r.subject_id, r]));
-  const slotMap = Object.fromEntries(slotCounts.map((r) => [r.subject_id, r.c]));
+  const slotMap = {};
+  for (const sl of allSlots) {
+    if (isSlotActiveOnDate(sl, todayStr)) {
+      slotMap[sl.subject_id] = (slotMap[sl.subject_id] || 0) + 1;
+    }
+  }
 
   const enriched = subjects.map((sub) => {
     const l = logMap[sub.id] || { attended: 0, missed: 0, cancelled: 0 };
@@ -1223,6 +1229,21 @@ app.delete('/api/subjects/:id', async (req, res) => {
   res.json({ ok: true });
 });
 
+function isSlotActiveOnDate(slot, dateStr) {
+  if (!dateStr) return true;
+  const from = String(slot?.effective_from || '').trim();
+  const to = String(slot?.effective_to || '').trim();
+  if (from && dateStr < from) return false;
+  if (to && dateStr > to) return false;
+  return true;
+}
+
+function shiftDateStr(dateStr, deltaDays) {
+  const [y, m, d] = String(dateStr).split('-').map(Number);
+  const dt = new Date(y, m - 1, d + deltaDays);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+}
+
 function resolveSlotInstructor(slot) {
   return String(slot?.instructor || '').trim() || String(slot?.subject_instructor || '').trim();
 }
@@ -1232,6 +1253,8 @@ function formatTimetableSlot(slot, semNumber = null) {
     ...slot,
     ...(semNumber !== null ? { semester_id: semNumber } : {}),
     instructor: resolveSlotInstructor(slot),
+    effective_from: String(slot?.effective_from || ''),
+    effective_to: String(slot?.effective_to || ''),
   };
 }
 
@@ -1240,6 +1263,8 @@ app.get('/api/timetable', async (req, res) => {
   const userId = req.user.id;
   const sem = await resolveUserSemester(userId, req.query.semesterId);
   if (!sem) return res.json([]);
+  const includeHistory = String(req.query.includeHistory || '').toLowerCase() === 'true';
+  const refDate = req.query.date ? String(req.query.date) : toLocalDateStr(new Date());
   const slots = await queryAll(
     `SELECT t.*, s.name as subject_name, s.code as subject_code, s.color as subject_color, s.instructor as subject_instructor
      FROM timetable_slots t
@@ -1248,7 +1273,8 @@ app.get('/api/timetable', async (req, res) => {
      ORDER BY t.day_of_week ASC, t.start_time ASC`,
     [userId, sem.id]
   );
-  res.json(slots.map((sl) => formatTimetableSlot(sl, sem.sem_number)));
+  const filtered = includeHistory ? slots : slots.filter((sl) => isSlotActiveOnDate(sl, refDate));
+  res.json(filtered.map((sl) => formatTimetableSlot(sl, sem.sem_number)));
 });
 
 app.post('/api/timetable/slots', async (req, res) => {
@@ -1262,6 +1288,8 @@ app.post('/api/timetable/slots', async (req, res) => {
     slotType = 'Lecture',
     room = '',
     instructor = '',
+    effectiveFrom = '',
+    effectiveTo = '',
   } = req.body || {};
   const sem = await resolveUserSemester(userId, semesterId);
   if (!sem) return res.status(404).json({ error: 'Semester not found' });
@@ -1272,9 +1300,21 @@ app.post('/api/timetable/slots', async (req, res) => {
   if (!sub) return res.status(404).json({ error: 'Subject not found' });
 
   const info = await runSql(
-    `INSERT INTO timetable_slots (user_id, semester_id, subject_id, day_of_week, start_time, end_time, slot_type, room, instructor)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [userId, sem.id, sub.id, Number(dayOfWeek), startTime, endTime, slotType, room, String(instructor).trim()]
+    `INSERT INTO timetable_slots (user_id, semester_id, subject_id, day_of_week, start_time, end_time, slot_type, room, instructor, effective_from, effective_to)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      userId,
+      sem.id,
+      sub.id,
+      Number(dayOfWeek),
+      startTime,
+      endTime,
+      slotType,
+      room,
+      String(instructor).trim(),
+      String(effectiveFrom || '').trim(),
+      String(effectiveTo || '').trim(),
+    ]
   );
   const slot = await queryGet(
     `SELECT t.*, s.name as subject_name, s.code as subject_code, s.color as subject_color, s.instructor as subject_instructor
@@ -1292,13 +1332,14 @@ app.patch('/api/timetable/slots/:id', async (req, res) => {
     userId,
   ]);
   if (!existing) return res.status(404).json({ error: 'Slot not found' });
-  const { subjectId, dayOfWeek, startTime, endTime, slotType, room, instructor } = req.body || {};
+  const { subjectId, dayOfWeek, startTime, endTime, slotType, room, instructor, effectiveFrom, effectiveTo } =
+    req.body || {};
   if (subjectId !== undefined) {
     const sub = await verifyUserSubject(userId, subjectId);
     if (!sub) return res.status(404).json({ error: 'Subject not found' });
   }
   await runSql(
-    `UPDATE timetable_slots SET subject_id = ?, day_of_week = ?, start_time = ?, end_time = ?, slot_type = ?, room = ?, instructor = ? WHERE id = ? AND user_id = ?`,
+    `UPDATE timetable_slots SET subject_id = ?, day_of_week = ?, start_time = ?, end_time = ?, slot_type = ?, room = ?, instructor = ?, effective_from = ?, effective_to = ? WHERE id = ? AND user_id = ?`,
     [
       subjectId !== undefined ? Number(subjectId) : existing.subject_id,
       dayOfWeek !== undefined ? Number(dayOfWeek) : existing.day_of_week,
@@ -1307,6 +1348,8 @@ app.patch('/api/timetable/slots/:id', async (req, res) => {
       slotType ?? existing.slot_type,
       room ?? existing.room,
       instructor !== undefined ? String(instructor).trim() : (existing.instructor || ''),
+      effectiveFrom !== undefined ? String(effectiveFrom || '').trim() : (existing.effective_from || ''),
+      effectiveTo !== undefined ? String(effectiveTo || '').trim() : (existing.effective_to || ''),
       id,
       userId,
     ]
@@ -1393,22 +1436,42 @@ const PALETTE = [
 
 app.post('/api/timetable/import', async (req, res) => {
   const userId = req.user.id;
-  const { semesterId, replaceExisting = false, items = [] } = req.body || {};
+  const { semesterId, replaceExisting = false, effectiveFrom = '', items = [] } = req.body || {};
   const sem = await resolveUserSemester(userId, semesterId);
   if (!sem) return res.status(404).json({ error: 'Semester not found' });
   if (!Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ error: 'No timetable items provided' });
   }
+  const cleanEffectiveFrom = /^\d{4}-\d{2}-\d{2}$/.test(String(effectiveFrom || '').trim())
+    ? String(effectiveFrom).trim()
+    : '';
 
   const defaultTarget = Number(await getUserSetting(userId, 'default_attendance_target', '75'));
 
   const result = await withTransaction(async (tx) => {
     if (replaceExisting) {
-      await runSql(
-        'DELETE FROM timetable_slots WHERE user_id = ? AND semester_id = ?',
-        [userId, sem.id],
-        tx
-      );
+      if (cleanEffectiveFrom) {
+        const cutoff = shiftDateStr(cleanEffectiveFrom, -1);
+        await runSql(
+          `DELETE FROM timetable_slots
+           WHERE user_id = ? AND semester_id = ? AND effective_from != '' AND effective_from >= ?`,
+          [userId, sem.id, cleanEffectiveFrom],
+          tx
+        );
+        await runSql(
+          `UPDATE timetable_slots
+           SET effective_to = ?
+           WHERE user_id = ? AND semester_id = ? AND (effective_to = '' OR effective_to > ?)`,
+          [cutoff, userId, sem.id, cutoff],
+          tx
+        );
+      } else {
+        await runSql(
+          'DELETE FROM timetable_slots WHERE user_id = ? AND semester_id = ?',
+          [userId, sem.id],
+          tx
+        );
+      }
     }
 
     const existingSubjects = await queryAll(
@@ -1420,15 +1483,19 @@ app.post('/api/timetable/import', async (req, res) => {
     const existingSlots = replaceExisting
       ? []
       : await queryAll(
-          'SELECT id, subject_id, day_of_week, start_time, end_time, instructor FROM timetable_slots WHERE user_id = ? AND semester_id = ?',
+          'SELECT id, subject_id, day_of_week, start_time, end_time, instructor, effective_from, effective_to FROM timetable_slots WHERE user_id = ? AND semester_id = ?',
           [userId, sem.id],
           tx
         );
 
+    const activeExistingSlots = cleanEffectiveFrom
+      ? existingSlots.filter((s) => isSlotActiveOnDate(s, cleanEffectiveFrom))
+      : existingSlots;
+
     const slotKey = (subjectId, dow, startTime, endTime) =>
       `${subjectId}|${dow}|${String(startTime).trim()}|${String(endTime).trim()}`;
     const existingSlotMap = new Map(
-      existingSlots.map((s) => [slotKey(s.subject_id, s.day_of_week, s.start_time, s.end_time), s])
+      activeExistingSlots.map((s) => [slotKey(s.subject_id, s.day_of_week, s.start_time, s.end_time), s])
     );
 
     const findSubject = (code, name) => {
@@ -1502,8 +1569,8 @@ app.post('/api/timetable/import', async (req, res) => {
         }
 
         const slotInfo = await runSql(
-          `INSERT INTO timetable_slots (user_id, semester_id, subject_id, day_of_week, start_time, end_time, slot_type, room, instructor)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO timetable_slots (user_id, semester_id, subject_id, day_of_week, start_time, end_time, slot_type, room, instructor, effective_from, effective_to)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')`,
           [
             userId,
             sem.id,
@@ -1514,6 +1581,7 @@ app.post('/api/timetable/import', async (req, res) => {
             String(item.slotType || 'Lecture').trim(),
             String(item.room || '').trim(),
             itemInstructor,
+            cleanEffectiveFrom,
           ],
           tx
         );
@@ -1658,7 +1726,11 @@ app.get('/api/attendance', async (req, res) => {
       date,
       dayOfWeek,
       override: override ? { sourceDayOfWeek: override.source_day_of_week, note: override.note } : null,
-      items: buildDayItems(slots, logs, dayExams),
+      items: buildDayItems(
+        slots.filter((sl) => isSlotActiveOnDate(sl, date)),
+        logs,
+        dayExams
+      ),
     });
   }
 
@@ -1734,7 +1806,7 @@ app.get('/api/attendance/week', async (req, res) => {
       dayOfWeek,
       override: ov ? { sourceDayOfWeek: ov.source_day_of_week, note: ov.note } : null,
       items: buildDayItems(
-        allSlots.filter((s) => s.day_of_week === effectiveDow),
+        allSlots.filter((s) => s.day_of_week === effectiveDow && isSlotActiveOnDate(s, date)),
         weekLogs.filter((l) => l.date === date),
         weekExams.filter((e) => e.date === date)
       ),
@@ -1869,10 +1941,12 @@ app.post('/api/attendance/mark-day', async (req, res) => {
       ? 'Half Day (Morning)'
       : 'Half Day (Afternoon)');
 
-  const slots = await queryAll(
-    'SELECT * FROM timetable_slots WHERE user_id = ? AND semester_id = ? AND day_of_week = ?',
-    [userId, sem.id, effectiveDayOfWeek]
-  );
+  const slots = (
+    await queryAll(
+      'SELECT * FROM timetable_slots WHERE user_id = ? AND semester_id = ? AND day_of_week = ?',
+      [userId, sem.id, effectiveDayOfWeek]
+    )
+  ).filter((s) => isSlotActiveOnDate(s, String(date)));
 
   const matchingSlots = slots.filter((s) => {
     if (mode === 'holiday') return true;
@@ -4070,8 +4144,20 @@ app.post('/api/import', async (req, res) => {
       const mappedSub = subMap.get(r.subject_id);
       if (!mappedSem || !mappedSub) continue;
       const info = await runSql(
-        'INSERT INTO timetable_slots (user_id, semester_id, subject_id, day_of_week, start_time, end_time, slot_type, room, instructor) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        [userId, mappedSem, mappedSub, r.day_of_week, r.start_time, r.end_time, r.slot_type || 'Lecture', r.room || '', r.instructor || ''],
+        'INSERT INTO timetable_slots (user_id, semester_id, subject_id, day_of_week, start_time, end_time, slot_type, room, instructor, effective_from, effective_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+          userId,
+          mappedSem,
+          mappedSub,
+          r.day_of_week,
+          r.start_time,
+          r.end_time,
+          r.slot_type || 'Lecture',
+          r.room || '',
+          r.instructor || '',
+          r.effective_from || '',
+          r.effective_to || '',
+        ],
         tx
       );
       slotMap.set(r.id, info.lastInsertRowid);
@@ -4439,7 +4525,9 @@ app.get('/api/overview', async (req, res) => {
       )
     : null;
   const effectiveDayOfWeek = dayOverride ? dayOverride.source_day_of_week : dayOfWeek;
-  const daySlots = semSlots.filter((s) => s.day_of_week === effectiveDayOfWeek);
+  const daySlots = semSlots.filter(
+    (s) => s.day_of_week === effectiveDayOfWeek && isSlotActiveOnDate(s, date)
+  );
   const dayLogs = semLogs.filter((l) => l.date === date);
   const daily = {
     date,
@@ -4452,7 +4540,9 @@ app.get('/api/overview', async (req, res) => {
   const attCountsBySub = {};
   const slotCountsBySub = {};
   for (const sl of semSlots) {
-    slotCountsBySub[sl.subject_id] = (slotCountsBySub[sl.subject_id] || 0) + 1;
+    if (isSlotActiveOnDate(sl, date)) {
+      slotCountsBySub[sl.subject_id] = (slotCountsBySub[sl.subject_id] || 0) + 1;
+    }
   }
   const morningMissed = [];
   for (const l of semLogs) {
@@ -4620,10 +4710,13 @@ app.get('/api/college', async (req, res) => {
 
   const overrideByDate = Object.fromEntries(dayOverrides.map((o) => [o.date, o]));
 
+  const todayStr = toLocalDateStr(new Date());
   const attCountsBySub = {};
   const slotCountsBySub = {};
   for (const sl of slots) {
-    slotCountsBySub[sl.subject_id] = (slotCountsBySub[sl.subject_id] || 0) + 1;
+    if (isSlotActiveOnDate(sl, todayStr)) {
+      slotCountsBySub[sl.subject_id] = (slotCountsBySub[sl.subject_id] || 0) + 1;
+    }
   }
   for (const l of semLogs) {
     const entry = (attCountsBySub[l.subject_id] ||= { attended: 0, missed: 0, cancelled: 0 });
@@ -4653,7 +4746,7 @@ app.get('/api/college', async (req, res) => {
     dayOfWeek,
     override: dailyOv ? { sourceDayOfWeek: dailyOv.source_day_of_week, note: dailyOv.note } : null,
     items: buildDayItems(
-      slots.filter((s) => s.day_of_week === dailyEffectiveDow),
+      slots.filter((s) => s.day_of_week === dailyEffectiveDow && isSlotActiveOnDate(s, date)),
       sortedDayLogs,
       exams.filter((e) => e.date === date)
     ),
@@ -4670,7 +4763,7 @@ app.get('/api/college', async (req, res) => {
         dayOfWeek: wd.dayOfWeek,
         override: ov ? { sourceDayOfWeek: ov.source_day_of_week, note: ov.note } : null,
         items: buildDayItems(
-          slots.filter((s) => s.day_of_week === effectiveDow),
+          slots.filter((s) => s.day_of_week === effectiveDow && isSlotActiveOnDate(s, wd.date)),
           semLogs
             .filter((l) => l.date === wd.date)
             .sort((a, b) => String(a.start_time).localeCompare(String(b.start_time))),
@@ -4682,7 +4775,7 @@ app.get('/api/college', async (req, res) => {
 
   res.json({
     subjects: enrichedSubjects,
-    slots: slots.map((sl) => formatTimetableSlot(sl, sem.sem_number)),
+    slots: slots.filter((sl) => isSlotActiveOnDate(sl, todayStr)).map((sl) => formatTimetableSlot(sl, sem.sem_number)),
     daily,
     week,
     logs: semLogs.slice(0, 500),

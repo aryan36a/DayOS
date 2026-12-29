@@ -129,6 +129,8 @@ export interface TimetableSlot {
   subject_code: string;
   subject_color: string;
   subject_instructor: string;
+  effective_from?: string;
+  effective_to?: string;
 }
 
 export interface DailyScheduleItem {

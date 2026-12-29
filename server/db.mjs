@@ -224,7 +224,7 @@ export async function seedUserDefaults(userId, displayName = 'Student', tx = nul
   }
 }
 
-const SCHEMA_VERSION = '10';
+const SCHEMA_VERSION = '11';
 
 export async function closeDb() {
   try {
@@ -317,7 +317,9 @@ export async function initSchema() {
       end_time TEXT NOT NULL,
       slot_type TEXT NOT NULL DEFAULT 'Lecture',
       room TEXT DEFAULT '',
-      instructor TEXT DEFAULT ''
+      instructor TEXT DEFAULT '',
+      effective_from TEXT NOT NULL DEFAULT '',
+      effective_to TEXT NOT NULL DEFAULT ''
     );
 
     CREATE TABLE IF NOT EXISTS timetable_day_overrides (
@@ -531,6 +533,7 @@ export async function initSchema() {
   await migrateAttendanceLogs();
   await migrateToMultiUser();
   await migrateSlotInstructor();
+  await migrateTimetableEffectiveDates();
   await migrateAssignmentsAndTodos();
   await migrateClassroom();
   await migrateColab();
@@ -719,6 +722,15 @@ async function migrateColab() {
 async function migrateSlotInstructor() {
   if (!(await hasColumn('timetable_slots', 'instructor'))) {
     await execSql("ALTER TABLE timetable_slots ADD COLUMN instructor TEXT DEFAULT '';");
+  }
+}
+
+async function migrateTimetableEffectiveDates() {
+  if (!(await hasColumn('timetable_slots', 'effective_from'))) {
+    await execSql("ALTER TABLE timetable_slots ADD COLUMN effective_from TEXT NOT NULL DEFAULT '';");
+  }
+  if (!(await hasColumn('timetable_slots', 'effective_to'))) {
+    await execSql("ALTER TABLE timetable_slots ADD COLUMN effective_to TEXT NOT NULL DEFAULT '';");
   }
 }
 
