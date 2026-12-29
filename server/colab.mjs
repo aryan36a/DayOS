@@ -5,6 +5,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import WebSocket from 'ws';
 import { FILES_ROOT, queryAll, queryGet, runSql } from './db.mjs';
+import { renderNotebookToPdf, sanitizePdfFilename } from './notebook-pdf.mjs';
 import { isS3Configured, s3GetObject } from './s3.mjs';
 import { safeUrl } from './classroom-data.mjs';
 import {
@@ -1889,6 +1890,62 @@ export function createColabRouter({
     res.json({ ok: true, kernelId });
   });
 
+  function safeAttachmentHeaders(res, filename, contentType = 'application/octet-stream') {
+    const clean =
+      String(filename || 'download')
+        .replace(/[\r\n"]/g, '_')
+        .trim() || 'download';
+    const ascii = clean.replace(/[^\x20-\x7e]/g, '_');
+    res.setHeader('Content-Type', contentType || 'application/octet-stream');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(clean)}`
+    );
+    res.setHeader('Cache-Control', 'no-store');
+  }
+
+  function normalizeRuntimeFilePath(rawPath) {
+    const raw = String(rawPath || '')
+      .replace(/\\/g, '/')
+      .replace(/^\/+/, '');
+    const parts = raw.split('/').filter(Boolean);
+    if (parts.length === 0) return '';
+    if (parts.some((p) => p === '..' || p === '.')) {
+      throw new ColabError('Invalid runtime file path.', 400);
+    }
+    return parts.join('/');
+  }
+
+  // ---------------- NOTEBOOK PDF EXPORT ----------------
+
+  router.post('/export-pdf', async (req, res) => {
+    const {
+      title = 'Colab Notebook',
+      notebook = null,
+      mode = 'both',
+      includeMarkdown = true,
+      filename = '',
+    } = req.body || {};
+
+    if (!notebook || typeof notebook !== 'object' || !Array.isArray(notebook.cells)) {
+      throw new ColabError('Provide a valid notebook document to export as PDF.', 400);
+    }
+    const validMode = mode === 'code' || mode === 'output' ? mode : 'both';
+    const pdfBuffer = await renderNotebookToPdf({
+      title: String(title || 'Colab Notebook'),
+      notebook,
+      mode: validMode,
+      includeMarkdown: includeMarkdown !== false,
+    });
+
+    const outName = filename
+      ? sanitizePdfFilename(String(filename).replace(/\.pdf$/i, ''), 'both')
+      : sanitizePdfFilename(String(title || 'notebook'), validMode);
+    safeAttachmentHeaders(res, outName, 'application/pdf');
+    res.setHeader('Content-Length', String(pdfBuffer.length));
+    res.send(pdfBuffer);
+  });
+
   // ---------------- RUNTIME FILES ----------------
 
   router.get('/runtimes/:runtimeId/files', async (req, res) => {
@@ -1911,6 +1968,79 @@ export function createColabRouter({
         }))
       : [];
     res.json({ path: data?.path || '', items });
+  });
+
+  router.get('/runtimes/:runtimeId/files/download', async (req, res) => {
+    const id = checkedRuntimeId(req.params.runtimeId);
+    const filePath = normalizeRuntimeFilePath(req.query.path);
+    if (!filePath) {
+      throw new ColabError('Specify a runtime file path to download.', 400);
+    }
+    const encodedPath = filePath.split('/').map(encodeURIComponent).join('/');
+    const baseName = path.posix.basename(filePath);
+
+    // 1. Prefer raw streaming via Jupyter's files/<path>?download=1 endpoint
+    let rawResp = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const entry = await ensureRuntimeConnection(req.user.id, id, {
+        forceRefresh: attempt === 1,
+      });
+      const url = new URL(`files/${encodedPath}?download=1`, entry.connectionInfo.url);
+      rawResp = await fetchRemote(
+        url.href,
+        {
+          method: 'GET',
+          headers: {
+            'X-Colab-Runtime-Proxy-Token': entry.connectionInfo.token,
+            'X-Colab-Client-Agent': COLAB_AGENT,
+            Accept: '*/*',
+          },
+        },
+        120000
+      );
+      if (rawResp.status !== 401 && rawResp.status !== 403) break;
+    }
+
+    if (rawResp && rawResp.ok) {
+      const contentType = rawResp.headers.get('content-type') || 'application/octet-stream';
+      const contentLen = rawResp.headers.get('content-length');
+      safeAttachmentHeaders(res, baseName, contentType);
+      if (contentLen && /^\d+$/.test(contentLen)) {
+        res.setHeader('Content-Length', contentLen);
+      }
+      const ab = await rawResp.arrayBuffer();
+      const buf = Buffer.from(ab);
+      if (!contentLen) res.setHeader('Content-Length', String(buf.length));
+      res.send(buf);
+      return;
+    }
+
+    // 2. Fallback to Jupyter contents API (supports text, base64, and notebook JSON)
+    const data = await jupyterFetch(
+      req.user.id,
+      id,
+      `api/contents/${encodedPath}?content=1`,
+      { timeout: 120000 }
+    );
+    if (!data || data.type === 'directory') {
+      throw new ColabError('Directories cannot be downloaded directly.', 400);
+    }
+
+    let buf;
+    let contentType = data.mimetype || 'application/octet-stream';
+    if (data.format === 'base64') {
+      buf = Buffer.from(String(data.content || ''), 'base64');
+    } else if (data.format === 'json') {
+      buf = Buffer.from(JSON.stringify(data.content ?? {}, null, 2), 'utf8');
+      contentType = data.mimetype || 'application/json; charset=utf-8';
+    } else {
+      buf = Buffer.from(String(data.content ?? ''), 'utf8');
+      contentType = data.mimetype || 'text/plain; charset=utf-8';
+    }
+
+    safeAttachmentHeaders(res, data.name || baseName, contentType);
+    res.setHeader('Content-Length', String(buf.length));
+    res.send(buf);
   });
 
   router.post('/runtimes/:runtimeId/files/push-resource', async (req, res) => {

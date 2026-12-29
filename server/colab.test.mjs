@@ -462,10 +462,37 @@ async function googleMock(input, options = {}) {
       kernelRestarted = true;
       return json({ id: 'kern-1' });
     }
+    if (url.pathname.includes('/files/')) {
+      if (url.pathname.endsWith('/content/model.bin')) {
+        return new Response(Buffer.from([0x01, 0x02, 0x03, 0x04]), {
+          status: 200,
+          headers: { 'content-type': 'application/octet-stream' },
+        });
+      }
+      return new Response('Not found', { status: 404 });
+    }
     if (url.pathname.includes('/api/contents/')) {
       if (options.method === 'PUT') {
         lastPushedContent = JSON.parse(options.body);
         return json({ name: 'iris.csv', path: 'iris.csv', type: 'file' }, 201);
+      }
+      if (url.pathname.endsWith('/fallback.csv')) {
+        return json({
+          name: 'fallback.csv',
+          path: 'content/fallback.csv',
+          type: 'file',
+          format: 'text',
+          mimetype: 'text/csv',
+          content: 'a,b\n1,2\n',
+        });
+      }
+      if (url.pathname.endsWith('/mydir')) {
+        return json({
+          name: 'mydir',
+          path: 'content/mydir',
+          type: 'directory',
+          content: [],
+        });
       }
       return json({
         path: '',
@@ -637,13 +664,13 @@ test('decodes text JSON, default binary, and v1 binary Jupyter WebSocket frames'
   assert.deepEqual(decodeJupyterWsMessage(encodeJupyterV1Binary(sample), true), sample);
 });
 
-test('migrates existing schema v8 and v9 databases cleanly to v10 when initSchema runs', async () => {
+test('migrates existing schema v8 and v9 databases cleanly to v11 when initSchema runs', async () => {
   await db.runSql('DROP TABLE IF EXISTS colab_active_runtimes');
   await db.runSql('DROP TABLE IF EXISTS colab_oauth_states');
   await db.runSql('DROP TABLE IF EXISTS colab_connections');
   await db.setSetting('schema_version', '8');
   await db.initSchema();
-  assert.equal(await db.getSetting('schema_version'), '10');
+  assert.equal(await db.getSetting('schema_version'), '11');
   const tbl = await db.queryGet(
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'colab_active_runtimes'"
   );
@@ -664,7 +691,7 @@ test('migrates existing schema v8 and v9 databases cleanly to v10 when initSchem
   `);
   await db.setSetting('schema_version', '9');
   await db.initSchema();
-  assert.equal(await db.getSetting('schema_version'), '10');
+  assert.equal(await db.getSetting('schema_version'), '11');
   const cols = await db.queryAll('PRAGMA table_info(colab_connections)');
   for (const expectedCol of [
     'last_online_at',
@@ -1009,4 +1036,62 @@ test('auto-stops active Colab VMs after 10+ minutes offline while preserving onl
     "SELECT runtime_id FROM colab_active_runtimes WHERE user_id = 1 AND runtime_id = 'rt-expired-404'"
   );
   assert.equal(remainingExpired ?? null, null);
+});
+
+test('exports notebook code/output as PDF and downloads runtime VM files safely', async () => {
+  // Re-start a runtime for user 1 to exercise runtime file download endpoints
+  await connectColab(1, false);
+  const pdfRes = await req(
+    '/export-pdf',
+    'POST',
+    {
+      title: 'ML Lab 1.ipynb',
+      mode: 'both',
+      includeMarkdown: true,
+      filename: 'ML Lab 1.pdf',
+      notebook: {
+        nbformat: 4,
+        nbformat_minor: 5,
+        metadata: {},
+        cells: [
+          { id: 'm1', cell_type: 'markdown', source: '# Heading\n- bullet', outputs: [], metadata: {} },
+          {
+            id: 'c1',
+            cell_type: 'code',
+            source: 'print("hello")',
+            execution_count: 1,
+            outputs: [{ output_type: 'stream', name: 'stdout', text: ['hello\n'] }],
+            metadata: {},
+          },
+        ],
+      },
+    },
+    1
+  );
+  assert.equal(pdfRes.status, 200);
+  assert.match(pdfRes.headers.get('content-type') || '', /application\/pdf/);
+  assert.match(pdfRes.headers.get('content-disposition') || '', /ML Lab 1\.pdf/);
+  const pdfBytes = Buffer.from(await pdfRes.arrayBuffer());
+  assert.equal(pdfBytes.subarray(0, 5).toString('ascii'), '%PDF-');
+
+  const badPdfRes = await req('/export-pdf', 'POST', { title: 'Bad' }, 1);
+  assert.equal(badPdfRes.status, 400);
+
+  // Raw binary download via Jupyter /files/ endpoint
+  const rawDl = await req('/runtimes/rt-cpu-1/files/download?path=content/model.bin', 'GET', undefined, 1);
+  assert.equal(rawDl.status, 200);
+  assert.match(rawDl.headers.get('content-disposition') || '', /model\.bin/);
+  const rawBuf = Buffer.from(await rawDl.arrayBuffer());
+  assert.deepEqual([...rawBuf], [1, 2, 3, 4]);
+
+  // Fallback to Jupyter /api/contents/ endpoint when /files/ returns 404
+  const fbDl = await req('/runtimes/rt-cpu-1/files/download?path=content/fallback.csv', 'GET', undefined, 1);
+  assert.equal(fbDl.status, 200);
+  assert.equal(await fbDl.text(), 'a,b\n1,2\n');
+
+  // Reject path traversal and directories
+  const travDl = await req('/runtimes/rt-cpu-1/files/download?path=../etc/passwd', 'GET', undefined, 1);
+  assert.equal(travDl.status, 400);
+  const dirDl = await req('/runtimes/rt-cpu-1/files/download?path=content/mydir', 'GET', undefined, 1);
+  assert.equal(dirDl.status, 400);
 });

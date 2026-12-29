@@ -91,6 +91,8 @@ export interface NotebookCell {
   metadata: Record<string, unknown>;
 }
 
+export type NotebookPdfMode = 'both' | 'code' | 'output';
+
 export interface NotebookDocument {
   nbformat: number;
   nbformat_minor: number;

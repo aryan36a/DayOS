@@ -5,8 +5,10 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Download,
   ExternalLink,
   FileCode,
+  FileText,
   Folder,
   FolderUp,
   HardDrive,
@@ -32,10 +34,11 @@ import {
   type ColabRuntimeFile,
   type ColabStatus,
   type NotebookDocument,
+  type NotebookPdfMode,
 } from '../lib/colab';
 import { Modal } from './Modal';
 import { NotebookWorkspace } from './NotebookWorkspace';
-import type { Subject, SubjectFile, SubjectFilesResponse } from '../types';
+import type { Semester, SemestersResponse, Subject, SubjectFile, SubjectFilesResponse } from '../types';
 
 const SCRATCH_STORAGE_KEY = 'dayos_colab_scratch_v1';
 const TABS_STORAGE_KEY = 'dayos_colab_tabs_v1';
@@ -169,6 +172,7 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
   const [loadingRuntimeFiles, setLoadingRuntimeFiles] = useState(false);
   const [pushResourceId, setPushResourceId] = useState('');
   const [pushingFile, setPushingFile] = useState(false);
+  const [downloadingRuntimePath, setDownloadingRuntimePath] = useState('');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [sideMsg, setSideMsg] = useState('');
   const [sideErr, setSideErr] = useState('');
@@ -177,6 +181,21 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
   const [saveSubjectId, setSaveSubjectId] = useState('');
   const [saveFolder, setSaveFolder] = useState('Notes');
   const [savingToSubject, setSavingToSubject] = useState(false);
+
+  const [pdfModalOpen, setPdfModalOpen] = useState(false);
+  const [pdfMode, setPdfMode] = useState<NotebookPdfMode>('both');
+  const [pdfIncludeMarkdown, setPdfIncludeMarkdown] = useState(true);
+  const [pdfFilename, setPdfFilename] = useState('');
+  const [pdfSemesters, setPdfSemesters] = useState<Semester[]>([]);
+  const [pdfSemesterId, setPdfSemesterId] = useState<string>(() => String(semesterId));
+  const [pdfSubjects, setPdfSubjects] = useState<Subject[]>([]);
+  const [pdfSubjectId, setPdfSubjectId] = useState('');
+  const [pdfExistingFolders, setPdfExistingFolders] = useState<string[]>([]);
+  const [pdfSelectedFolder, setPdfSelectedFolder] = useState('');
+  const [pdfNewFolder, setPdfNewFolder] = useState('');
+  const [loadingPdfMeta, setLoadingPdfMeta] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState<'save' | 'download' | null>(null);
+  const [pdfError, setPdfError] = useState('');
 
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -478,6 +497,231 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
       setSideErr(err instanceof Error ? err.message : 'Could not save notebook to subject.');
     } finally {
       setSavingToSubject(false);
+    }
+  }
+
+  async function downloadRuntimeFile(rf: ColabRuntimeFile) {
+    if (!activeRuntime?.id || rf.type === 'directory') return;
+    setDownloadingRuntimePath(rf.path);
+    setSideErr('');
+    setSideMsg('');
+    try {
+      const qs = `?path=${encodeURIComponent(rf.path)}`;
+      const res = await fetch(
+        `${COLAB_API}/runtimes/${encodeURIComponent(activeRuntime.id)}/files/download${qs}`,
+        { credentials: 'include' }
+      );
+      if (!res.ok) {
+        let errMsg = `Failed to download "${rf.name}".`;
+        try {
+          const data = (await res.json()) as { error?: string };
+          if (data?.error) errMsg = data.error;
+        } catch {}
+        throw new Error(errMsg);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = rf.name || 'download';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setSideMsg(`Downloaded "${rf.name}" (${formatBytes(blob.size)}) from Colab runtime.`);
+    } catch (e) {
+      setSideErr(e instanceof Error ? e.message : `Failed to download "${rf.name}".`);
+    } finally {
+      setDownloadingRuntimePath('');
+    }
+  }
+
+  function defaultPdfFilename(rawTitle: string, mode: NotebookPdfMode): string {
+    const stem =
+      rawTitle
+        .trim()
+        .replace(/\.ipynb$/i, '')
+        .replace(/\.pdf$/i, '')
+        .replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim() || 'notebook';
+    if (mode === 'code') return `${stem} - code.pdf`;
+    if (mode === 'output') return `${stem} - output.pdf`;
+    return `${stem}.pdf`;
+  }
+
+  const loadPdfFoldersForSubject = useCallback(async (semIdVal: string, subIdVal: string) => {
+    if (!semIdVal || !subIdVal) {
+      setPdfExistingFolders([]);
+      return;
+    }
+    try {
+      const filesRes = await api.get<SubjectFilesResponse>(
+        `/api/files?semesterId=${encodeURIComponent(semIdVal)}&subjectId=${encodeURIComponent(subIdVal)}`
+      );
+      const folderSet = new Set<string>();
+      for (const fl of filesRes.folders || []) {
+        if (fl.folder_path) folderSet.add(fl.folder_path);
+      }
+      for (const f of filesRes.files || []) {
+        if (f.folder_path) folderSet.add(f.folder_path);
+      }
+      const sorted = Array.from(folderSet).sort((a, b) => a.localeCompare(b));
+      setPdfExistingFolders(sorted);
+      setPdfSelectedFolder((prev) => (prev && folderSet.has(prev) ? prev : sorted[0] || ''));
+    } catch {
+      setPdfExistingFolders([]);
+    }
+  }, []);
+
+  const loadPdfSubjectsForSemester = useCallback(
+    async (semIdVal: string, preferredSubjectId?: string) => {
+      if (!semIdVal) {
+        setPdfSubjects([]);
+        setPdfSubjectId('');
+        setPdfExistingFolders([]);
+        return;
+      }
+      setLoadingPdfMeta(true);
+      try {
+        const subs = await api.get<Subject[]>(
+          `/api/subjects?semesterId=${encodeURIComponent(semIdVal)}`
+        );
+        setPdfSubjects(subs);
+        const chosen =
+          (preferredSubjectId && subs.some((s) => String(s.id) === preferredSubjectId)
+            ? preferredSubjectId
+            : '') ||
+          (subs[0] ? String(subs[0].id) : '');
+        setPdfSubjectId(chosen);
+        await loadPdfFoldersForSubject(semIdVal, chosen);
+      } catch {
+        setPdfSubjects([]);
+        setPdfSubjectId('');
+        setPdfExistingFolders([]);
+      } finally {
+        setLoadingPdfMeta(false);
+      }
+    },
+    [loadPdfFoldersForSubject]
+  );
+
+  async function openPdfModal() {
+    setPdfError('');
+    setPdfMode('both');
+    setPdfIncludeMarkdown(true);
+    setPdfFilename(defaultPdfFilename(activeTab.title, 'both'));
+    setPdfNewFolder('');
+    const initialSem = String(semesterId);
+    const preferredSub = activeTab.dayosFile?.subject_id
+      ? String(activeTab.dayosFile.subject_id)
+      : subjects[0]
+      ? String(subjects[0].id)
+      : '';
+    setPdfSemesterId(initialSem);
+    setPdfModalOpen(true);
+
+    try {
+      const semRes = await api.get<SemestersResponse>('/api/semesters');
+      setPdfSemesters(semRes.semesters || []);
+    } catch {
+      setPdfSemesters([]);
+    }
+    await loadPdfSubjectsForSemester(initialSem, preferredSub);
+    if (activeTab.dayosFile?.folder_path) {
+      setPdfSelectedFolder(activeTab.dayosFile.folder_path);
+    }
+  }
+
+  function handlePdfModeChange(nextMode: NotebookPdfMode) {
+    const prevDefault = defaultPdfFilename(activeTab.title, pdfMode);
+    setPdfMode(nextMode);
+    if (!pdfFilename.trim() || pdfFilename.trim() === prevDefault) {
+      setPdfFilename(defaultPdfFilename(activeTab.title, nextMode));
+    }
+  }
+
+  async function generatePdfBlob(): Promise<{ blob: Blob; filename: string }> {
+    const rawName = pdfFilename.trim() || defaultPdfFilename(activeTab.title, pdfMode);
+    const finalName = rawName.toLowerCase().endsWith('.pdf') ? rawName : `${rawName}.pdf`;
+    const res = await fetch(`${COLAB_API}/export-pdf`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: activeTab.title,
+        notebook: JSON.parse(serializeIpynb(activeTab.notebook)),
+        mode: pdfMode,
+        includeMarkdown: pdfIncludeMarkdown,
+        filename: finalName,
+      }),
+    });
+    if (!res.ok) {
+      let msg = 'Failed to generate PDF.';
+      try {
+        const data = (await res.json()) as { error?: string };
+        if (data?.error) msg = data.error;
+      } catch {}
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    return { blob, filename: finalName };
+  }
+
+  async function handleDownloadPdf() {
+    setExportingPdf('download');
+    setPdfError('');
+    try {
+      const { blob, filename } = await generatePdfBlob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setSideMsg(`Downloaded "${filename}" (${formatBytes(blob.size)}).`);
+      setPdfModalOpen(false);
+    } catch (e) {
+      setPdfError(e instanceof Error ? e.message : 'Failed to export PDF.');
+    } finally {
+      setExportingPdf(null);
+    }
+  }
+
+  async function handleSavePdfToFolder(e: React.FormEvent) {
+    e.preventDefault();
+    if (!pdfSemesterId || !pdfSubjectId) {
+      setPdfError('Select a semester and subject first.');
+      return;
+    }
+    setExportingPdf('save');
+    setPdfError('');
+    try {
+      const { blob, filename } = await generatePdfBlob();
+      const targetFolder = pdfNewFolder.trim() || pdfSelectedFolder.trim();
+      const fd = new FormData();
+      fd.append('semesterId', pdfSemesterId);
+      fd.append('subjectId', pdfSubjectId);
+      if (targetFolder) fd.append('folderPath', targetFolder);
+      fd.append('kind', 'resource');
+      fd.append('files', blob, filename);
+
+      await api.upload<{ ok: boolean; files: SubjectFile[] }>('/api/files/upload', fd);
+      const subName = pdfSubjects.find((s) => String(s.id) === pdfSubjectId)?.name || 'subject';
+      setSideMsg(
+        `Saved "${filename}" (${formatBytes(blob.size)}) to ${subName}${
+          targetFolder ? ` / ${targetFolder}` : ''
+        }.`
+      );
+      setPdfModalOpen(false);
+      await loadSemesterData();
+      onDataChanged();
+    } catch (e) {
+      setPdfError(e instanceof Error ? e.message : 'Failed to save PDF to subject folder.');
+    } finally {
+      setExportingPdf(null);
     }
   }
 
@@ -872,12 +1116,30 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
                     ) : (
                       <div
                         key={rf.path}
-                        className="flex min-h-[30px] items-center justify-between gap-2 rounded-md px-2 py-1 text-zinc-300 lg:min-h-[22px]"
+                        className="group flex min-h-[34px] items-center justify-between gap-2 rounded-md px-2 py-1 text-zinc-300 hover:bg-white/[0.04] lg:min-h-[26px]"
                       >
-                        <span className="truncate">{rf.name}</span>
-                        {rf.size !== null && (
-                          <span className="shrink-0 text-zinc-500">{formatBytes(rf.size)}</span>
-                        )}
+                        <span className="min-w-0 truncate" title={rf.path}>
+                          {rf.name}
+                        </span>
+                        <span className="flex shrink-0 items-center gap-1.5">
+                          {rf.size !== null && (
+                            <span className="text-zinc-500">{formatBytes(rf.size)}</span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void downloadRuntimeFile(rf)}
+                            disabled={downloadingRuntimePath === rf.path}
+                            title={`Download ${rf.name}`}
+                            aria-label={`Download ${rf.name}`}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-white/[0.08] bg-[#141419] text-zinc-300 hover:border-sky-400/40 hover:bg-sky-500/15 hover:text-sky-200 disabled:opacity-50 lg:h-5 lg:w-5"
+                          >
+                            {downloadingRuntimePath === rf.path ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Download className="h-3 w-3" />
+                            )}
+                          </button>
+                        </span>
                       </div>
                     )
                   )
@@ -966,6 +1228,7 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
             }}
             onRuntimeChange={handleRuntimeChange}
             onCellExecuted={loadRuntimeFiles}
+            onExportPdf={() => void openPdfModal()}
           />
         </div>
       </div>
@@ -1031,6 +1294,195 @@ export function ColabPage({ semesterId, semesterName, onDataChanged }: ColabPage
             {savingToSubject ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
             Save Notebook
           </button>
+        </form>
+      </Modal>
+      {/* Modal: Export / Save Notebook Code & Output as PDF */}
+      <Modal
+        open={pdfModalOpen}
+        onClose={() => !exportingPdf && setPdfModalOpen(false)}
+        title="Save Notebook as PDF"
+        subtitle="Export code, output, or both into any subject folder or download locally."
+        maxWidth="max-w-lg"
+      >
+        <form onSubmit={handleSavePdfToFolder} className="space-y-4">
+          {pdfError && (
+            <div className="flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200">
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>{pdfError}</span>
+            </div>
+          )}
+
+          <div>
+            <label className="mb-1.5 block text-xs text-zinc-400">Include in PDF</label>
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  { id: 'both', label: 'Code + Output' },
+                  { id: 'output', label: 'Output Only' },
+                  { id: 'code', label: 'Code Only' },
+                ] as Array<{ id: NotebookPdfMode; label: string }>
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => handlePdfModeChange(opt.id)}
+                  className={`rounded-lg border px-2.5 py-2 text-xs font-medium transition ${
+                    pdfMode === opt.id
+                      ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-100'
+                      : 'border-white/[0.09] bg-[#111115] text-zinc-400 hover:border-white/20 hover:text-zinc-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <label className="mt-2.5 flex cursor-pointer items-center gap-2 text-xs text-zinc-300">
+              <input
+                type="checkbox"
+                checked={pdfIncludeMarkdown}
+                onChange={(e) => setPdfIncludeMarkdown(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-white/20 bg-[#111115] accent-emerald-500"
+              />
+              Include Markdown headings &amp; notes
+            </label>
+          </div>
+
+          <div>
+            <label htmlFor="colab-pdf-name" className="mb-1 block text-xs text-zinc-400">
+              PDF File Name
+            </label>
+            <input
+              id="colab-pdf-name"
+              type="text"
+              value={pdfFilename}
+              onChange={(e) => setPdfFilename(e.target.value)}
+              placeholder="lab-output.pdf"
+              className="w-full rounded-lg border border-white/[0.09] bg-[#111115] px-3 py-2 font-mono text-xs text-zinc-100"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label htmlFor="colab-pdf-sem" className="mb-1 block text-xs text-zinc-400">
+                Semester
+              </label>
+              <select
+                id="colab-pdf-sem"
+                value={pdfSemesterId}
+                onChange={(e) => {
+                  const nextSem = e.target.value;
+                  setPdfSemesterId(nextSem);
+                  setPdfSelectedFolder('');
+                  setPdfNewFolder('');
+                  void loadPdfSubjectsForSemester(nextSem);
+                }}
+                className="w-full rounded-lg border border-white/[0.09] bg-[#111115] px-3 py-2 text-xs text-zinc-100"
+              >
+                {pdfSemesters.length > 0 ? (
+                  pdfSemesters.map((s) => (
+                    <option key={s.id} value={String(s.id)}>
+                      {s.name}
+                      {s.isCurrent ? ' (Current)' : ''}
+                    </option>
+                  ))
+                ) : (
+                  <option value={String(semesterId)}>{semesterName}</option>
+                )}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="colab-pdf-subject" className="mb-1 block text-xs text-zinc-400">
+                Subject
+              </label>
+              <select
+                id="colab-pdf-subject"
+                value={pdfSubjectId}
+                disabled={loadingPdfMeta}
+                onChange={(e) => {
+                  const nextSub = e.target.value;
+                  setPdfSubjectId(nextSub);
+                  setPdfSelectedFolder('');
+                  setPdfNewFolder('');
+                  void loadPdfFoldersForSubject(pdfSemesterId, nextSub);
+                }}
+                className="w-full rounded-lg border border-white/[0.09] bg-[#111115] px-3 py-2 text-xs text-zinc-100 disabled:opacity-50"
+              >
+                {pdfSubjects.length === 0 ? (
+                  <option value="">No subjects in semester</option>
+                ) : (
+                  pdfSubjects.map((s) => (
+                    <option key={s.id} value={String(s.id)}>
+                      {s.code ? `${s.code} · ` : ''}
+                      {s.name}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label htmlFor="colab-pdf-folder" className="mb-1 block text-xs text-zinc-400">
+                Existing Folder
+              </label>
+              <select
+                id="colab-pdf-folder"
+                value={pdfSelectedFolder}
+                disabled={Boolean(pdfNewFolder.trim())}
+                onChange={(e) => setPdfSelectedFolder(e.target.value)}
+                className="w-full rounded-lg border border-white/[0.09] bg-[#111115] px-3 py-2 text-xs text-zinc-100 disabled:opacity-40"
+              >
+                <option value="">(Root folder)</option>
+                {pdfExistingFolders.map((fp) => (
+                  <option key={fp} value={fp}>
+                    {fp}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="colab-pdf-new-folder" className="mb-1 block text-xs text-zinc-400">
+                Or New Folder Path
+              </label>
+              <input
+                id="colab-pdf-new-folder"
+                type="text"
+                value={pdfNewFolder}
+                onChange={(e) => setPdfNewFolder(e.target.value)}
+                placeholder="e.g. Lab Outputs"
+                className="w-full rounded-lg border border-white/[0.09] bg-[#111115] px-3 py-2 text-xs text-zinc-100"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:justify-end">
+            <button
+              type="button"
+              disabled={Boolean(exportingPdf)}
+              onClick={() => void handleDownloadPdf()}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#141419] px-4 py-2 text-xs font-medium text-zinc-200 hover:border-white/25 disabled:opacity-40"
+            >
+              {exportingPdf === 'download' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
+              Download PDF
+            </button>
+            <button
+              type="submit"
+              disabled={!pdfSubjectId || Boolean(exportingPdf)}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-40"
+            >
+              {exportingPdf === 'save' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <FileText className="h-3.5 w-3.5" />
+              )}
+              Save to Folder
+            </button>
+          </div>
         </form>
       </Modal>
     </div>

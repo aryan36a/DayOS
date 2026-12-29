@@ -59,6 +59,7 @@ interface NotebookWorkspaceProps {
   compact?: boolean;
   onRuntimeChange?: (runtime: ColabRuntime | null, status: ColabStatus | null) => void;
   onCellExecuted?: () => void;
+  onExportPdf?: () => void;
   extraToolbarActions?: React.ReactNode;
 }
 
@@ -309,6 +310,7 @@ export function NotebookWorkspace({
   compact = false,
   onRuntimeChange,
   onCellExecuted,
+  onExportPdf,
   extraToolbarActions,
 }: NotebookWorkspaceProps) {
   const [status, setStatus] = useState<ColabStatus | null>(null);
@@ -1404,6 +1406,17 @@ export function NotebookWorkspace({
             <Download className="h-3 w-3" />
             .ipynb
           </button>
+          {onExportPdf && (
+            <button
+              type="button"
+              onClick={onExportPdf}
+              title="Save code/output as PDF to any subject folder or download"
+              className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-medium text-emerald-200 hover:bg-emerald-500/20 lg:min-h-0"
+            >
+              <FileText className="h-3 w-3" />
+              Save PDF
+            </button>
+          )}
           {extraToolbarActions}
         </div>
       </div>
