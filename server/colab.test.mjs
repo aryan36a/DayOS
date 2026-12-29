@@ -1073,6 +1073,8 @@ test('exports notebook code/output as PDF and downloads runtime VM files safely'
   assert.match(pdfRes.headers.get('content-disposition') || '', /ML Lab 1\.pdf/);
   const pdfBytes = Buffer.from(await pdfRes.arrayBuffer());
   assert.equal(pdfBytes.subarray(0, 5).toString('ascii'), '%PDF-');
+  const pageCount = (pdfBytes.toString('latin1').match(/\/Type\s*\/Page\b/g) || []).length;
+  assert.equal(pageCount, 1, `Expected 1 page with no blank footer overflow pages, got ${pageCount}`);
 
   const badPdfRes = await req('/export-pdf', 'POST', { title: 'Bad' }, 1);
   assert.equal(badPdfRes.status, 400);

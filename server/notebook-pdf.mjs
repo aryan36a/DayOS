@@ -1,28 +1,25 @@
 import PDFDocument from 'pdfkit';
 
-const PAGE_MARGIN_X = 42;
-const PAGE_MARGIN_TOP = 44;
-const PAGE_MARGIN_BOTTOM = 44;
-const FOOTER_RESERVE = 24;
+const PAGE_MARGIN_X = 36;
+const PAGE_MARGIN_TOP = 34;
+const PAGE_MARGIN_BOTTOM = 34;
+const FOOTER_RESERVE = 20;
 
 const COLORS = {
   ink: '#18181b',
   muted: '#52525b',
   subtle: '#71717a',
   border: '#d4d4d8',
-  codeBg: '#f4f4f5',
-  codeAccent: '#0284c7',
-  outBg: '#fafafa',
-  outAccent: '#16a34a',
+  rule: '#e4e4e7',
+  codeBg: '#f8fafc',
+  codeAccent: '#0369a1',
+  outBg: '#ffffff',
+  outAccent: '#15803d',
   errBg: '#fef2f2',
   errBorder: '#fca5a5',
   errAccent: '#dc2626',
   errInk: '#991b1b',
-  bannerBg: '#0f172a',
-  bannerInk: '#f8fafc',
-  bannerMuted: '#cbd5e1',
-  pillBg: '#e0f2fe',
-  pillInk: '#0369a1',
+  headerAccent: '#0f172a',
 };
 
 const ANSI_RE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
@@ -59,7 +56,6 @@ function sanitizeForPdf(raw) {
     .replace(/[\u2713\u2714\u2705]/g, '[ok]')
     .replace(/[\u2715\u2716\u2717\u2718\u274c]/g, '[x]')
     .replace(/\t/g, '    ');
-  // WinAnsiEncoding supports ASCII + U+00A1..U+00FF plus bullet U+2022
   return text.replace(/[^\x09\x0a\x20-\x7e\u00a1-\u00ff\u2022]/g, '');
 }
 
@@ -147,19 +143,23 @@ function stripInlineMarkdown(text) {
 
 function wrapMonoLines(doc, text, maxWidth, fontSize) {
   doc.font('Courier').fontSize(fontSize);
-  const rawLines = sanitizeForPdf(text).split('\n');
+  const cleaned = sanitizeForPdf(text).replace(/\n{3,}/g, '\n\n').replace(/^\n+|\n+$/g, '');
+  if (!cleaned) return [];
+  const rawLines = cleaned.split('\n');
   const out = [];
   const charWidth = doc.widthOfString('M') || fontSize * 0.6;
-  const maxChars = Math.max(20, Math.floor(maxWidth / charWidth));
+  const maxChars = Math.max(24, Math.floor(maxWidth / charWidth));
 
   for (const rawLine of rawLines) {
     if (rawLine.length === 0) {
       out.push('');
       continue;
     }
+    // Trim trailing spaces to avoid unnecessary blank wraps
+    const trimmedRight = rawLine.replace(/\s+$/, '');
     let idx = 0;
-    while (idx < rawLine.length) {
-      out.push(rawLine.slice(idx, idx + maxChars));
+    while (idx < trimmedRight.length) {
+      out.push(trimmedRight.slice(idx, idx + maxChars));
       idx += maxChars;
     }
   }
@@ -188,13 +188,100 @@ export function sanitizePdfFilename(rawTitle, mode = 'both') {
 }
 
 /**
- * Renders a Jupyter/Colab notebook document into a crisp, print-ready PDF Buffer.
- * @param {object} options
- * @param {string} options.title
- * @param {object} options.notebook
- * @param {'both'|'code'|'output'} [options.mode='both']
- * @param {boolean} [options.includeMarkdown=true]
- * @returns {Promise<Buffer>}
+ * Group consecutive non-error text outputs inside a single code cell so stdout
+ * and display_data tables flow cleanly under one compact "Output:" block.
+ */
+function buildOutputSegments(outputs) {
+  const segments = [];
+  let textBuf = [];
+
+  const flushText = () => {
+    const joined = textBuf
+      .map((t) => t.replace(/\n+$/, ''))
+      .filter((t) => t.trim().length > 0)
+      .join('\n');
+    if (joined) {
+      segments.push({ kind: 'text', text: joined });
+    }
+    textBuf = [];
+  };
+
+  for (const out of outputs) {
+    if (!out) continue;
+
+    if (out.output_type === 'stream') {
+      const text = normalizeText(out.text);
+      if (!text.trim()) continue;
+      if (out.name === 'stderr') {
+        flushText();
+        segments.push({ kind: 'error', label: 'stderr', text });
+      } else {
+        textBuf.push(text);
+      }
+      continue;
+    }
+
+    if (out.output_type === 'error') {
+      flushText();
+      const header = `${out.ename || 'Error'}: ${out.evalue || ''}`.trim();
+      const tb = Array.isArray(out.traceback) ? out.traceback.join('\n') : '';
+      segments.push({ kind: 'error', label: header.slice(0, 90), text: tb || header });
+      continue;
+    }
+
+    const data = out.data && typeof out.data === 'object' ? out.data : {};
+    let drewImage = false;
+
+    if (data['image/png']) {
+      const buf = parseDataUrlOrBase64(data['image/png']);
+      if (buf) {
+        flushText();
+        segments.push({ kind: 'image', mimeType: 'image/png', buf });
+        drewImage = true;
+      }
+    } else if (data['image/jpeg'] || data['image/jpg']) {
+      const buf = parseDataUrlOrBase64(data['image/jpeg'] || data['image/jpg']);
+      if (buf) {
+        flushText();
+        segments.push({ kind: 'image', mimeType: 'image/jpeg', buf });
+        drewImage = true;
+      }
+    }
+
+    if (data['text/plain']) {
+      const plain = normalizeText(data['text/plain']);
+      const isPlaceholder = drewImage && /^\s*<(Figure size|IPython\.core\.display)/i.test(plain);
+      if (plain.trim() && !isPlaceholder) {
+        textBuf.push(plain);
+        continue;
+      }
+    }
+
+    if (!drewImage && data['text/html']) {
+      const text = htmlToPlainText(normalizeText(data['text/html']));
+      if (text) {
+        textBuf.push(text);
+        continue;
+      }
+    }
+
+    if (!drewImage && data['application/json'] !== undefined) {
+      const jsonText =
+        typeof data['application/json'] === 'string'
+          ? data['application/json']
+          : JSON.stringify(data['application/json'], null, 2);
+      if (jsonText.trim()) textBuf.push(jsonText);
+    }
+  }
+
+  flushText();
+  return segments;
+}
+
+/**
+ * Renders a Jupyter/Colab notebook document into a compact, print-ready A4 PDF Buffer.
+ * Uses bottom margin 0 on the PDFDocument instance and manages page breaks manually
+ * so pdfkit never spawns phantom blank pages when drawing footers.
  */
 export function renderNotebookToPdf({
   title = 'Colab Notebook',
@@ -210,7 +297,7 @@ export function renderNotebookToPdf({
       size: 'A4',
       margins: {
         top: PAGE_MARGIN_TOP,
-        bottom: PAGE_MARGIN_BOTTOM,
+        bottom: 0, // Managed manually below so footers never trigger auto-addPage()
         left: PAGE_MARGIN_X,
         right: PAGE_MARGIN_X,
       },
@@ -233,24 +320,44 @@ export function renderNotebookToPdf({
     const contentWidth = pageWidth - PAGE_MARGIN_X * 2;
     const bottomLimit = pageHeight - PAGE_MARGIN_BOTTOM - FOOTER_RESERVE;
 
+    const addNextPage = () => {
+      doc.addPage();
+      doc.y = PAGE_MARGIN_TOP;
+    };
+
     const ensureSpace = (needed) => {
       if (doc.y + needed > bottomLimit) {
-        doc.addPage();
+        addNextPage();
       }
+    };
+
+    const drawSectionLabel = (text, color) => {
+      ensureSpace(24);
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(8)
+        .fillColor(color)
+        .text(sanitizeForPdf(text), PAGE_MARGIN_X, doc.y, {
+          width: contentWidth,
+          lineBreak: false,
+        });
+      doc.y += 11;
     };
 
     const drawMonoBlock = ({
       text,
-      label = '',
       bgColor = COLORS.codeBg,
       borderColor = COLORS.border,
       accentColor = COLORS.codeAccent,
       textColor = COLORS.ink,
-      fontSize = 8,
+      fontSize = 7.2,
+      lineGap = 1.25,
+      padX = 8,
+      padY = 5,
+      sectionLabel = '',
+      continuedSuffix = '',
+      labelColor = accentColor,
     }) => {
-      const padX = 10;
-      const padY = 6;
-      const lineGap = 2.2;
       const lineHeight = fontSize + lineGap;
       const innerWidth = contentWidth - padX * 2 - 4;
       const lines = wrapMonoLines(doc, text, innerWidth, fontSize);
@@ -260,44 +367,54 @@ export function renderNotebookToPdf({
       let firstChunk = true;
 
       while (idx < lines.length) {
-        const labelExtra = firstChunk && label ? 14 : 0;
-        const available = bottomLimit - doc.y - padY * 2 - labelExtra;
+        const headerH = firstChunk ? (sectionLabel ? 12 : 0) : (continuedSuffix ? 10 : 0);
+        const available = bottomLimit - doc.y - headerH - padY * 2;
         const maxFit = Math.floor(available / lineHeight);
 
-        if (maxFit < 1) {
-          doc.addPage();
+        if (maxFit < 2 && doc.y > PAGE_MARGIN_TOP + 20) {
+          addNextPage();
           continue;
         }
+        const safeFit = Math.max(1, maxFit);
+        const slice = lines.slice(idx, idx + safeFit);
 
-        const slice = lines.slice(idx, idx + maxFit);
-        const boxHeight = padY * 2 + labelExtra + slice.length * lineHeight;
+        if (firstChunk && sectionLabel) {
+          doc
+            .font('Helvetica-Bold')
+            .fontSize(7.8)
+            .fillColor(labelColor)
+            .text(sanitizeForPdf(sectionLabel), PAGE_MARGIN_X, doc.y, {
+              width: contentWidth,
+              lineBreak: false,
+            });
+          doc.y += 11;
+        } else if (!firstChunk && continuedSuffix) {
+          doc
+            .font('Helvetica')
+            .fontSize(6.8)
+            .fillColor(COLORS.subtle)
+            .text(sanitizeForPdf(continuedSuffix), PAGE_MARGIN_X, doc.y, {
+              width: contentWidth,
+              lineBreak: false,
+            });
+          doc.y += 9;
+        }
+
+        const boxHeight = padY * 2 + slice.length * lineHeight;
         const startY = doc.y;
 
-        // Background + hairline border + left accent bar
         doc
           .save()
-          .roundedRect(PAGE_MARGIN_X, startY, contentWidth, boxHeight, 3)
+          .roundedRect(PAGE_MARGIN_X, startY, contentWidth, boxHeight, 2.5)
           .fillAndStroke(bgColor, borderColor)
-          .rect(PAGE_MARGIN_X, startY, 3, boxHeight)
+          .rect(PAGE_MARGIN_X, startY, 2.5, boxHeight)
           .fill(accentColor)
           .restore();
 
-        let textY = startY + padY;
-        if (firstChunk && label) {
-          doc
-            .font('Helvetica-Bold')
-            .fontSize(7)
-            .fillColor(accentColor)
-            .text(sanitizeForPdf(label), PAGE_MARGIN_X + padX + 2, textY, {
-              width: innerWidth,
-              lineBreak: false,
-            });
-          textY += labelExtra;
-        }
-
+        let textY = startY + padY + 0.5;
         doc.font('Courier').fontSize(fontSize).fillColor(textColor);
         for (const line of slice) {
-          doc.text(line, PAGE_MARGIN_X + padX + 2, textY, {
+          doc.text(line, PAGE_MARGIN_X + padX + 1.5, textY, {
             width: innerWidth,
             lineBreak: false,
           });
@@ -310,47 +427,34 @@ export function renderNotebookToPdf({
       }
     };
 
-    const drawImageBuffer = (buf, mimeType, label = '') => {
+    const drawImageBuffer = (buf, mimeType) => {
       const dims = mimeType === 'image/png' ? getPngDimensions(buf) : getJpegDimensions(buf);
       if (!dims || !dims.width || !dims.height) return false;
 
       const maxImgW = contentWidth - 16;
-      const maxImgH = Math.min(430, bottomLimit - PAGE_MARGIN_TOP - 40);
+      const maxImgH = Math.min(340, bottomLimit - PAGE_MARGIN_TOP - 30);
       const scale = Math.min(1, maxImgW / dims.width, maxImgH / dims.height);
       const drawW = Math.max(40, dims.width * scale);
       const drawH = Math.max(30, dims.height * scale);
-      const totalH = drawH + (label ? 18 : 8) + 8;
+      const totalH = drawH + 10;
 
       ensureSpace(totalH);
       const startY = doc.y;
-
-      if (label) {
-        doc
-          .font('Helvetica-Bold')
-          .fontSize(7)
-          .fillColor(COLORS.outAccent)
-          .text(sanitizeForPdf(label), PAGE_MARGIN_X + 2, startY, {
-            width: contentWidth,
-            lineBreak: false,
-          });
-      }
-
-      const imgTop = startY + (label ? 12 : 2);
       const imgX = PAGE_MARGIN_X + (contentWidth - drawW) / 2;
 
       doc
         .save()
-        .roundedRect(PAGE_MARGIN_X, imgTop - 3, contentWidth, drawH + 10, 3)
+        .roundedRect(PAGE_MARGIN_X, startY, contentWidth, drawH + 8, 2.5)
         .fillAndStroke('#ffffff', COLORS.border)
         .restore();
 
       try {
-        doc.image(buf, imgX, imgTop + 2, { width: drawW, height: drawH });
+        doc.image(buf, imgX, startY + 4, { width: drawW, height: drawH });
       } catch {
         return false;
       }
 
-      doc.y = imgTop + drawH + 13;
+      doc.y = startY + drawH + 13;
       return true;
     };
 
@@ -367,7 +471,8 @@ export function renderNotebookToPdf({
             borderColor: COLORS.border,
             accentColor: COLORS.subtle,
             textColor: COLORS.ink,
-            fontSize: 7.8,
+            fontSize: 7.1,
+            lineGap: 1.2,
           });
           fenceBuf = [];
         }
@@ -390,71 +495,58 @@ export function renderNotebookToPdf({
 
         const trimmed = line.trim();
         if (!trimmed) {
-          doc.y += 4;
+          doc.y += 2;
           continue;
         }
 
         const headingMatch = /^(#{1,6})\s+(.*)$/.exec(trimmed);
         if (headingMatch) {
           const level = headingMatch[1].length;
-          const fontSize = level === 1 ? 14 : level === 2 ? 12 : level === 3 ? 10.5 : 9.5;
+          const fontSize = level === 1 ? 11.5 : level === 2 ? 10 : 9;
           const text = stripInlineMarkdown(headingMatch[2]);
-          ensureSpace(fontSize + 12);
-          doc.y += level === 1 ? 4 : 2;
+          ensureSpace(fontSize + 8);
           doc
             .font('Helvetica-Bold')
             .fontSize(fontSize)
             .fillColor(COLORS.ink)
             .text(text, PAGE_MARGIN_X, doc.y, { width: contentWidth });
-          if (level <= 2) {
-            const ruleY = doc.y + 1;
-            doc
-              .save()
-              .moveTo(PAGE_MARGIN_X, ruleY)
-              .lineTo(PAGE_MARGIN_X + contentWidth, ruleY)
-              .lineWidth(level === 1 ? 0.8 : 0.4)
-              .strokeColor(COLORS.border)
-              .stroke()
-              .restore();
-            doc.y = ruleY + 5;
-          } else {
-            doc.y += 3;
-          }
+          doc.y += 2;
           continue;
         }
 
         const bulletMatch = /^[-*+]\s+(.*)$/.exec(trimmed);
         if (bulletMatch) {
-          ensureSpace(14);
+          ensureSpace(11);
           doc
             .font('Helvetica')
-            .fontSize(9.2)
-            .fillColor(COLORS.ink)
-            .text(`\u2022  ${stripInlineMarkdown(bulletMatch[1])}`, PAGE_MARGIN_X + 10, doc.y, {
-              width: contentWidth - 10,
-              lineGap: 1.5,
+            .fontSize(8.2)
+            .fillColor(COLORS.muted)
+            .text(`\u2022  ${stripInlineMarkdown(bulletMatch[1])}`, PAGE_MARGIN_X + 8, doc.y, {
+              width: contentWidth - 8,
+              lineGap: 1.2,
             });
-          doc.y += 2;
+          doc.y += 1.5;
           continue;
         }
 
-        ensureSpace(14);
+        ensureSpace(11);
         doc
           .font('Helvetica')
-          .fontSize(9.2)
-          .fillColor(COLORS.ink)
+          .fontSize(8.2)
+          .fillColor(COLORS.muted)
           .text(stripInlineMarkdown(line), PAGE_MARGIN_X, doc.y, {
             width: contentWidth,
-            lineGap: 1.6,
+            lineGap: 1.2,
           });
-        doc.y += 2;
+        doc.y += 1.5;
       }
 
       flushFence();
       doc.y += 4;
     };
 
-    // Header Banner
+    // Crisp, ink-saving print header
+    const displayTitle = String(title || 'Colab Notebook').replace(/\.ipynb$/i, '');
     const exportDate = new Date().toLocaleString('en-IN', {
       day: '2-digit',
       month: 'short',
@@ -469,34 +561,38 @@ export function renderNotebookToPdf({
       (c) => c.cell_type === 'code' && Array.isArray(c.outputs) && c.outputs.length > 0
     ).length;
 
-    const bannerH = 56;
-    doc
-      .save()
-      .roundedRect(PAGE_MARGIN_X, PAGE_MARGIN_TOP, contentWidth, bannerH, 5)
-      .fill(COLORS.bannerBg)
-      .restore();
-
+    doc.y = PAGE_MARGIN_TOP;
     doc
       .font('Helvetica-Bold')
       .fontSize(14)
-      .fillColor(COLORS.bannerInk)
-      .text(sanitizeForPdf(title || 'Colab Notebook'), PAGE_MARGIN_X + 16, PAGE_MARGIN_TOP + 13, {
-        width: contentWidth - 32,
+      .fillColor(COLORS.headerAccent)
+      .text(sanitizeForPdf(displayTitle), PAGE_MARGIN_X, doc.y, {
+        width: contentWidth,
         ellipsis: true,
         lineBreak: false,
       });
+    doc.y += 17;
 
-    const subtitle = `${modeLabel(validMode)}  |  ${codeCount} code cell${codeCount === 1 ? '' : 's'} (${outputCellCount} with output)  |  Exported ${exportDate} IST`;
+    const subtitle = `${modeLabel(validMode)}  |  ${codeCount} code cell${codeCount === 1 ? '' : 's'} (${outputCellCount} with output)  |  ${exportDate} IST`;
     doc
       .font('Helvetica')
-      .fontSize(8)
-      .fillColor(COLORS.bannerMuted)
-      .text(sanitizeForPdf(subtitle), PAGE_MARGIN_X + 16, PAGE_MARGIN_TOP + 34, {
-        width: contentWidth - 32,
+      .fontSize(7.6)
+      .fillColor(COLORS.subtle)
+      .text(sanitizeForPdf(subtitle), PAGE_MARGIN_X, doc.y, {
+        width: contentWidth,
         lineBreak: false,
       });
+    doc.y += 12;
 
-    doc.y = PAGE_MARGIN_TOP + bannerH + 14;
+    doc
+      .save()
+      .moveTo(PAGE_MARGIN_X, doc.y)
+      .lineTo(PAGE_MARGIN_X + contentWidth, doc.y)
+      .lineWidth(1.2)
+      .strokeColor(COLORS.headerAccent)
+      .stroke()
+      .restore();
+    doc.y += 10;
 
     let renderedAny = false;
     let codeIndex = 0;
@@ -513,146 +609,82 @@ export function renderNotebookToPdf({
 
       if (cell.cell_type !== 'code') continue;
       codeIndex++;
-      const execLabel = cell.execution_count ? `${cell.execution_count}` : `${codeIndex}`;
       const source = normalizeText(cell.source);
       const outputs = Array.isArray(cell.outputs) ? cell.outputs : [];
+      const segments = validMode === 'code' ? [] : buildOutputSegments(outputs);
 
-      if (validMode === 'output' && outputs.length === 0) continue;
+      if (validMode === 'output' && segments.length === 0) continue;
 
       if (validMode !== 'output' && source.trim().length > 0) {
         drawMonoBlock({
           text: source,
-          label: `In [${execLabel}]`,
+          sectionLabel: codeCount > 1 ? `Code [${codeIndex}]:` : 'Code:',
+          continuedSuffix: codeCount > 1 ? `Code [${codeIndex}] (cont.):` : 'Code (cont.):',
           bgColor: COLORS.codeBg,
           borderColor: COLORS.border,
           accentColor: COLORS.codeAccent,
+          labelColor: COLORS.codeAccent,
           textColor: COLORS.ink,
-          fontSize: 8,
+          fontSize: 7.2,
+          lineGap: 1.2,
         });
         renderedAny = true;
       }
 
-      if (validMode === 'code' || outputs.length === 0) {
-        doc.y += 4;
+      if (validMode === 'code' || segments.length === 0) {
+        doc.y += 3;
         continue;
       }
 
-      if (validMode === 'output') {
-        ensureSpace(16);
-        doc
-          .font('Helvetica-Bold')
-          .fontSize(7.5)
-          .fillColor(COLORS.codeAccent)
-          .text(`Cell [${execLabel}] Output`, PAGE_MARGIN_X, doc.y, {
-            width: contentWidth,
-            lineBreak: false,
-          });
-        doc.y += 11;
-      }
+      const outputHeading = codeCount > 1 ? `Output [${codeIndex}]:` : 'Output:';
+      let printedHeading = false;
 
-      for (const out of outputs) {
-        if (!out) continue;
-
-        if (out.output_type === 'stream') {
-          const text = normalizeText(out.text);
-          if (!text.trim()) continue;
-          const isErr = out.name === 'stderr';
-          drawMonoBlock({
-            text,
-            label: isErr ? 'stderr' : 'stdout',
-            bgColor: isErr ? COLORS.errBg : COLORS.outBg,
-            borderColor: isErr ? COLORS.errBorder : COLORS.border,
-            accentColor: isErr ? COLORS.errAccent : COLORS.outAccent,
-            textColor: isErr ? COLORS.errInk : COLORS.ink,
-            fontSize: 7.8,
-          });
-          renderedAny = true;
+      for (const seg of segments) {
+        if (seg.kind === 'image') {
+          if (!printedHeading) {
+            drawSectionLabel(outputHeading, COLORS.outAccent);
+            printedHeading = true;
+          }
+          if (drawImageBuffer(seg.buf, seg.mimeType)) {
+            renderedAny = true;
+          }
           continue;
         }
 
-        if (out.output_type === 'error') {
-          const header = `${out.ename || 'Error'}: ${out.evalue || ''}`.trim();
-          const tb = Array.isArray(out.traceback) ? out.traceback.join('\n') : '';
+        if (seg.kind === 'error') {
           drawMonoBlock({
-            text: tb || header,
-            label: header.slice(0, 90),
+            text: seg.text,
+            sectionLabel: !printedHeading ? `${outputHeading} ${seg.label}` : seg.label,
+            continuedSuffix: `${seg.label} (cont.):`,
             bgColor: COLORS.errBg,
             borderColor: COLORS.errBorder,
             accentColor: COLORS.errAccent,
+            labelColor: COLORS.errAccent,
             textColor: COLORS.errInk,
-            fontSize: 7.6,
+            fontSize: 6.9,
+            lineGap: 1.1,
           });
+          printedHeading = true;
           renderedAny = true;
           continue;
         }
 
-        const data = out.data && typeof out.data === 'object' ? out.data : {};
-        const outBadge = out.output_type === 'execute_result' ? `Out [${out.execution_count ?? execLabel}]` : 'Display';
-        let drewRich = false;
-
-        if (data['image/png']) {
-          const buf = parseDataUrlOrBase64(data['image/png']);
-          if (buf && drawImageBuffer(buf, 'image/png', outBadge)) {
-            drewRich = true;
-            renderedAny = true;
-          }
-        } else if (data['image/jpeg'] || data['image/jpg']) {
-          const buf = parseDataUrlOrBase64(data['image/jpeg'] || data['image/jpg']);
-          if (buf && drawImageBuffer(buf, 'image/jpeg', outBadge)) {
-            drewRich = true;
-            renderedAny = true;
-          }
-        }
-
-        if (data['text/plain']) {
-          const plain = normalizeText(data['text/plain']);
-          const isFigurePlaceholder = drewRich && /^\s*<(Figure size|IPython\.core\.display)/i.test(plain);
-          if (plain.trim() && !isFigurePlaceholder) {
-            drawMonoBlock({
-              text: plain,
-              label: drewRich ? '' : outBadge,
-              bgColor: COLORS.outBg,
-              borderColor: COLORS.border,
-              accentColor: COLORS.outAccent,
-              textColor: COLORS.ink,
-              fontSize: 7.8,
-            });
-            renderedAny = true;
-            drewRich = true;
-          }
-        }
-
-        if (!drewRich && data['text/html']) {
-          const text = htmlToPlainText(normalizeText(data['text/html']));
-          if (text) {
-            drawMonoBlock({
-              text,
-              label: outBadge,
-              bgColor: COLORS.outBg,
-              borderColor: COLORS.border,
-              accentColor: COLORS.outAccent,
-              textColor: COLORS.ink,
-              fontSize: 7.6,
-            });
-            renderedAny = true;
-            drewRich = true;
-          }
-        }
-
-        if (!drewRich && data['application/json'] !== undefined) {
-          const jsonText =
-            typeof data['application/json'] === 'string'
-              ? data['application/json']
-              : JSON.stringify(data['application/json'], null, 2);
+        if (seg.kind === 'text') {
           drawMonoBlock({
-            text: jsonText,
-            label: outBadge,
+            text: seg.text,
+            sectionLabel: !printedHeading ? outputHeading : '',
+            continuedSuffix: codeCount > 1 ? `Output [${codeIndex}] (cont.):` : 'Output (cont.):',
             bgColor: COLORS.outBg,
             borderColor: COLORS.border,
             accentColor: COLORS.outAccent,
+            labelColor: COLORS.outAccent,
             textColor: COLORS.ink,
-            fontSize: 7.6,
+            fontSize: 6.8,
+            lineGap: 1.05,
+            padX: 8,
+            padY: 4.5,
           });
+          printedHeading = true;
           renderedAny = true;
         }
       }
@@ -663,38 +695,38 @@ export function renderNotebookToPdf({
     if (!renderedAny) {
       doc
         .font('Helvetica')
-        .fontSize(10)
+        .fontSize(9.5)
         .fillColor(COLORS.subtle)
         .text(
           validMode === 'output'
             ? 'No cell outputs were found in this notebook yet. Run cells first or choose "Code + Output" / "Code Only".'
             : 'This notebook has no content to export.',
           PAGE_MARGIN_X,
-          doc.y + 12,
+          doc.y + 8,
           { width: contentWidth }
         );
     }
 
-    // Stamp page footers
+    // Stamp page footers safely (bottom margin is already 0 so no phantom pages are created)
     const range = doc.bufferedPageRange();
     for (let i = range.start; i < range.start + range.count; i++) {
       doc.switchToPage(i);
-      const footerY = pageHeight - PAGE_MARGIN_BOTTOM + 6;
+      const footerY = pageHeight - PAGE_MARGIN_BOTTOM - 2;
       doc
         .save()
-        .moveTo(PAGE_MARGIN_X, footerY - 6)
-        .lineTo(pageWidth - PAGE_MARGIN_X, footerY - 6)
+        .moveTo(PAGE_MARGIN_X, footerY - 5)
+        .lineTo(pageWidth - PAGE_MARGIN_X, footerY - 5)
         .lineWidth(0.4)
-        .strokeColor(COLORS.border)
+        .strokeColor(COLORS.rule)
         .stroke()
         .restore();
 
       doc
         .font('Helvetica')
-        .fontSize(7.5)
+        .fontSize(7)
         .fillColor(COLORS.subtle)
         .text(
-          sanitizeForPdf(`${title || 'Colab Notebook'}  -  ${modeLabel(validMode)}`),
+          sanitizeForPdf(`${displayTitle}  -  ${modeLabel(validMode)}`),
           PAGE_MARGIN_X,
           footerY,
           { width: contentWidth - 80, ellipsis: true, lineBreak: false }

@@ -92,8 +92,32 @@ export const RESOURCE_CATEGORIES: ResourceCategoryDef[] = [
   },
 ];
 
+const OTHER_CATEGORY_ID = '__other__';
+
+const OTHER_CATEGORY_DEF: ResourceCategoryDef = {
+  id: OTHER_CATEGORY_ID,
+  label: 'Other Files',
+  shortLabel: 'Other',
+  defaultKind: 'resource',
+  icon: Folder,
+  accent: 'text-zinc-300',
+};
+
+function isStandardCategoryFolder(folderPath: string): boolean {
+  const clean = (folderPath || '').trim();
+  return RESOURCE_CATEGORIES.some((c) => clean === c.id || clean.startsWith(`${c.id}/`));
+}
+
+function isAssignmentFolder(folderPath: string): boolean {
+  const clean = (folderPath || '').trim();
+  return clean === 'Assignments' || clean.startsWith('Assignments/');
+}
+
 function belongsToCategory(folderPath: string, categoryId: string): boolean {
   const clean = (folderPath || '').trim();
+  if (categoryId === OTHER_CATEGORY_ID) {
+    return !isStandardCategoryFolder(clean) && !isAssignmentFolder(clean);
+  }
   return clean === categoryId || clean.startsWith(`${categoryId}/`);
 }
 
@@ -177,24 +201,36 @@ export function ResourcesPage({
 
   function handleSelectCategory(categoryId: string) {
     setActiveCategory(categoryId);
-    setCurrentSubPath(categoryId);
+    setCurrentSubPath(categoryId === OTHER_CATEGORY_ID ? '' : categoryId);
   }
 
   function handleSelectSubject(subjectId: number) {
     setActiveSubjectId(subjectId);
-    setCurrentSubPath(activeCategory);
+    setCurrentSubPath(activeCategory === OTHER_CATEGORY_ID ? '' : activeCategory);
   }
 
   const activeCategoryDef =
-    RESOURCE_CATEGORIES.find((c) => c.id === activeCategory) || RESOURCE_CATEGORIES[0];
+    RESOURCE_CATEGORIES.find((c) => c.id === activeCategory) ||
+    (activeCategory === OTHER_CATEGORY_ID ? OTHER_CATEGORY_DEF : RESOURCE_CATEGORIES[0]);
 
   const categoryCounts = useMemo(() => {
     const map: Record<string, number> = {};
     for (const cat of RESOURCE_CATEGORIES) {
       map[cat.id] = filesData.files.filter((f) => belongsToCategory(f.folder_path, cat.id)).length;
     }
+    map[OTHER_CATEGORY_ID] = filesData.files.filter((f) =>
+      belongsToCategory(f.folder_path, OTHER_CATEGORY_ID)
+    ).length;
     return map;
   }, [filesData.files]);
+
+  const visibleCategories = useMemo(
+    () =>
+      (categoryCounts[OTHER_CATEGORY_ID] || 0) > 0
+        ? [...RESOURCE_CATEGORIES, OTHER_CATEGORY_DEF]
+        : RESOURCE_CATEGORIES,
+    [categoryCounts]
+  );
 
   const activeSubject = useMemo(
     () => displaySubjects.find((s) => s.id === activeSubjectId) || null,
@@ -223,19 +259,25 @@ export function ResourcesPage({
       return f.folder_path === currentSubPath;
     });
 
-    const prefix = `${currentSubPath}/`;
+    const prefix = currentSubPath ? `${currentSubPath}/` : '';
     const childMap = new Map<string, number>();
     for (const sf of filesData.folders) {
-      if (sf.subject_id !== activeSubject.id || !sf.folder_path.startsWith(prefix)) continue;
-      const rest = sf.folder_path.slice(prefix.length);
+      if (sf.subject_id !== activeSubject.id) continue;
+      if (activeCategory === OTHER_CATEGORY_ID && !belongsToCategory(sf.folder_path, OTHER_CATEGORY_ID)) {
+        continue;
+      }
+      if (prefix && !sf.folder_path.startsWith(prefix)) continue;
+      if (!prefix && !sf.folder_path) continue;
+      const rest = prefix ? sf.folder_path.slice(prefix.length) : sf.folder_path;
       if (!rest) continue;
       const name = rest.split('/')[0];
       const fullPath = `${prefix}${name}`;
       if (!childMap.has(fullPath)) childMap.set(fullPath, 0);
     }
     for (const f of subjectCategoryFiles) {
-      if (!f.folder_path.startsWith(prefix)) continue;
-      const rest = f.folder_path.slice(prefix.length);
+      if (prefix && !f.folder_path.startsWith(prefix)) continue;
+      if (!prefix && !f.folder_path) continue;
+      const rest = prefix ? f.folder_path.slice(prefix.length) : f.folder_path;
       if (!rest) continue;
       const name = rest.split('/')[0];
       const fullPath = `${prefix}${name}`;
@@ -250,10 +292,16 @@ export function ResourcesPage({
       }))
       .sort((a, b) => a.name.localeCompare(b.name));
 
-    const relParts = currentSubPath.slice(activeCategory.length).split('/').filter(Boolean);
+    const relParts =
+      activeCategory === OTHER_CATEGORY_ID
+        ? currentSubPath.split('/').filter(Boolean)
+        : currentSubPath.slice(activeCategory.length).split('/').filter(Boolean);
     const breadcrumbs = relParts.map((name, idx) => ({
       name,
-      path: `${activeCategory}/${relParts.slice(0, idx + 1).join('/')}`,
+      path:
+        activeCategory === OTHER_CATEGORY_ID
+          ? relParts.slice(0, idx + 1).join('/')
+          : `${activeCategory}/${relParts.slice(0, idx + 1).join('/')}`,
     }));
 
     return { files, childFolders, breadcrumbs };
@@ -388,7 +436,7 @@ export function ResourcesPage({
 
       {/* Slim 6-Category Navigation Strip */}
       <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#0b0b0e] p-1.5">
-        {RESOURCE_CATEGORIES.map((cat) => {
+        {visibleCategories.map((cat) => {
           const Icon = cat.icon;
           const active = activeCategory === cat.id;
           const count = categoryCounts[cat.id] || 0;
