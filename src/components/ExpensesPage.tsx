@@ -4,6 +4,8 @@ import {
   Plus,
   Trash2,
   Download,
+  FileSpreadsheet,
+  ChevronDown,
   TrendingDown,
   TrendingUp,
   ChevronLeft,
@@ -11,6 +13,7 @@ import {
   Search,
   CheckCircle2,
   AlertCircle,
+  Loader2,
 } from 'lucide-react';
 import { api, currentMonthISO, formatINR, todayISO } from '../lib/api';
 import { Modal } from './Modal';
@@ -48,6 +51,14 @@ export function ExpensesPage({ settings, refreshSignal, onDataChanged }: Expense
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [exportingXlsx, setExportingXlsx] = useState(false);
+  const [showRangeModal, setShowRangeModal] = useState(false);
+  const [rangeForm, setRangeForm] = useState(() => ({
+    from: `${currentMonthISO()}-01`,
+    to: todayISO(),
+  }));
 
   const createEmptyForm = () => ({
     type: 'expense' as 'expense' | 'income',
@@ -148,6 +159,55 @@ export function ExpensesPage({ settings, refreshSignal, onDataChanged }: Expense
     URL.revokeObjectURL(url);
   }
 
+  async function downloadExcelReport(
+    scope: 'all' | 'month' | 'range',
+    opts?: { from?: string; to?: string }
+  ) {
+    setExportMenuOpen(false);
+    setErrorMsg('');
+    setExportingXlsx(true);
+    try {
+      const params = new URLSearchParams({ scope });
+      if (scope === 'month') params.set('month', month);
+      if (scope === 'range' && opts?.from && opts?.to) {
+        params.set('from', opts.from);
+        params.set('to', opts.to);
+      }
+      const res = await fetch(`/api/transactions/export/xlsx?${params.toString()}`, {
+        credentials: 'include',
+      });
+      if (!res.ok) {
+        let msg = `Export failed (${res.status})`;
+        try {
+          const j = await res.json();
+          if (j?.error) msg = j.error;
+        } catch {}
+        throw new Error(msg);
+      }
+      const blob = await res.blob();
+      const cd = res.headers.get('Content-Disposition') || '';
+      const fnMatch = cd.match(/filename="?([^";]+)"?/i);
+      const filename =
+        fnMatch?.[1] ||
+        `dayos-expense-report-${
+          scope === 'month' ? month : scope === 'range' ? `${opts?.from}-to-${opts?.to}` : 'all-time'
+        }.xlsx`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setStatusMsg(`Downloaded Excel report: ${filename}`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to generate Excel report');
+    } finally {
+      setExportingXlsx(false);
+    }
+  }
+
   const sym = settings.currencySymbol || '₹';
   const budget = settings.monthlyBudget || 0;
   const spent = data.summary.totalExpense;
@@ -219,14 +279,76 @@ export function ExpensesPage({ settings, refreshSignal, onDataChanged }: Expense
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <button
+              type="button"
+              disabled={exportingXlsx}
+              onClick={() => setExportMenuOpen((o) => !o)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/12 px-3 py-1.5 text-xs font-medium text-emerald-300 transition hover:bg-emerald-500/20 disabled:opacity-50"
+            >
+              {exportingXlsx ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+              )}
+              {exportingXlsx ? 'Building...' : 'Excel Report'}
+              <ChevronDown className="h-3 w-3 opacity-80" />
+            </button>
+
+            {exportMenuOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-20"
+                  onClick={() => setExportMenuOpen(false)}
+                />
+                <div className="absolute right-0 z-30 mt-1.5 w-56 overflow-hidden rounded-xl border border-white/[0.1] bg-[#111115] p-1 shadow-2xl">
+                  <button
+                    type="button"
+                    onClick={() => downloadExcelReport('all')}
+                    className="flex w-full flex-col items-start rounded-lg px-3 py-2 text-left transition hover:bg-white/[0.07]"
+                  >
+                    <span className="text-xs font-medium text-zinc-100">All Expenses (.xlsx)</span>
+                    <span className="text-[10px] text-zinc-500">
+                      Full 5-sheet workbook with live formulas
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => downloadExcelReport('month')}
+                    className="flex w-full flex-col items-start rounded-lg px-3 py-2 text-left transition hover:bg-white/[0.07]"
+                  >
+                    <span className="text-xs font-medium text-zinc-100">
+                      {monthLabel} (.xlsx)
+                    </span>
+                    <span className="text-[10px] text-zinc-500">
+                      Dashboard & ledger for selected month
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      setShowRangeModal(true);
+                    }}
+                    className="flex w-full flex-col items-start rounded-lg px-3 py-2 text-left transition hover:bg-white/[0.07]"
+                  >
+                    <span className="text-xs font-medium text-zinc-100">
+                      Custom Date Range (.xlsx)
+                    </span>
+                    <span className="text-[10px] text-zinc-500">Pick start and end dates</span>
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
           <button
             onClick={exportCSV}
             disabled={data.transactions.length === 0}
             className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#111115] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-white/20 disabled:opacity-40"
           >
             <Download className="h-3.5 w-3.5" />
-            Export CSV
+            CSV
           </button>
           <button
             onClick={openAddModal}
@@ -237,6 +359,22 @@ export function ExpensesPage({ settings, refreshSignal, onDataChanged }: Expense
           </button>
         </div>
       </div>
+
+      {errorMsg && (
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-2 text-xs text-rose-300">
+          <span className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            {errorMsg}
+          </span>
+          <button
+            type="button"
+            onClick={() => setErrorMsg('')}
+            className="text-[11px] text-rose-400 hover:text-rose-200"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {statusMsg && (
         <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-2 text-xs text-emerald-300">
@@ -594,6 +732,67 @@ export function ExpensesPage({ settings, refreshSignal, onDataChanged }: Expense
               className="rounded-lg bg-zinc-100 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white disabled:opacity-50"
             >
               {saving ? 'Saving...' : 'Save Entry'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Custom Date Range Excel Export Modal */}
+      <Modal
+        open={showRangeModal}
+        onClose={() => setShowRangeModal(false)}
+        title="Export Excel Report — Custom Range"
+        subtitle="Generates a 5-sheet .xlsx workbook with dashboard KPIs, ledger, monthly trends, category matrix & insights."
+        maxWidth="max-w-md"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!rangeForm.from || !rangeForm.to || rangeForm.from > rangeForm.to) {
+              setErrorMsg('Start date must be on or before end date.');
+              return;
+            }
+            setShowRangeModal(false);
+            await downloadExcelReport('range', rangeForm);
+          }}
+          className="space-y-3.5"
+        >
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-zinc-400">From Date</label>
+              <input
+                type="date"
+                required
+                value={rangeForm.from}
+                onChange={(e) => setRangeForm({ ...rangeForm, from: e.target.value })}
+                className="w-full rounded-lg border border-white/[0.09] bg-[#111115] px-3 py-2 font-mono text-xs text-zinc-100"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-zinc-400">To Date</label>
+              <input
+                type="date"
+                required
+                value={rangeForm.to}
+                onChange={(e) => setRangeForm({ ...rangeForm, to: e.target.value })}
+                className="w-full rounded-lg border border-white/[0.09] bg-[#111115] px-3 py-2 font-mono text-xs text-zinc-100"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setShowRangeModal(false)}
+              className="rounded-lg px-3 py-1.5 text-xs text-zinc-400 hover:bg-white/[0.05]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-400 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-300"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+              Download .xlsx
             </button>
           </div>
         </form>

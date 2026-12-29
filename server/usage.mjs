@@ -188,6 +188,7 @@ const ROUTE_FEATURE_RULES = [
   ['PATCH', '/api/milestones/:id', 'milestone_updated'],
   ['DELETE', '/api/milestones/:id', 'milestone_deleted'],
   ['GET', '/api/transactions', 'expenses_loaded'],
+  ['GET', '/api/transactions/export/xlsx', 'expenses_xlsx_exported'],
   ['POST', '/api/transactions', 'transaction_created'],
   ['PATCH', '/api/transactions/:id', 'transaction_updated'],
   ['DELETE', '/api/transactions/:id', 'transaction_deleted'],

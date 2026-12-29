@@ -4,6 +4,7 @@ import multer from 'multer';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { buildExpenseWorkbookBuffer } from './expense-report.mjs';
 import {
   isTurso,
   FILES_ROOT,
@@ -2764,6 +2765,78 @@ app.delete('/api/milestones/:id', async (req, res) => {
 });
 
 // ---------------- TRANSACTIONS (EXPENSE & INCOME TRACKER) ----------------
+app.get('/api/transactions/export/xlsx', async (req, res) => {
+  const userId = req.user.id;
+  const scopeRaw = String(req.query.scope || 'all').toLowerCase();
+  const scope = scopeRaw === 'month' || scopeRaw === 'range' ? scopeRaw : 'all';
+  const month = req.query.month ? String(req.query.month).trim() : '';
+  const from = req.query.from ? String(req.query.from).trim() : '';
+  const to = req.query.to ? String(req.query.to).trim() : '';
+
+  let rows = [];
+  let scopeLabel = 'All Time';
+  let fileSlug = 'all-time';
+  let monthCountOverride = null;
+
+  if (scope === 'month') {
+    if (!/^\d{4}-\d{2}$/.test(month)) {
+      return res.status(400).json({ error: 'Valid YYYY-MM month is required' });
+    }
+    rows = await queryAll(
+      'SELECT * FROM transactions WHERE user_id = ? AND date LIKE ? ORDER BY date ASC, id ASC',
+      [userId, `${month}-%`]
+    );
+    const [yy, mm] = month.split('-').map(Number);
+    scopeLabel = new Date(yy, mm - 1, 1).toLocaleDateString('en-IN', {
+      month: 'long',
+      year: 'numeric',
+    });
+    fileSlug = month;
+    monthCountOverride = 1;
+  } else if (scope === 'range') {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) {
+      return res.status(400).json({ error: 'Valid from/to YYYY-MM-DD date range is required' });
+    }
+    rows = await queryAll(
+      'SELECT * FROM transactions WHERE user_id = ? AND date >= ? AND date <= ? ORDER BY date ASC, id ASC',
+      [userId, from, to]
+    );
+    scopeLabel = `${from} to ${to}`;
+    fileSlug = `${from}-to-${to}`;
+  } else {
+    rows = await queryAll(
+      'SELECT * FROM transactions WHERE user_id = ? ORDER BY date ASC, id ASC',
+      [userId]
+    );
+    if (rows.length > 0) {
+      const firstDate = String(rows[0].date || '').slice(0, 10);
+      const lastDate = String(rows[rows.length - 1].date || '').slice(0, 10);
+      scopeLabel = firstDate && lastDate ? `All Time (${firstDate} to ${lastDate})` : 'All Time';
+    }
+  }
+
+  const settings = await readSettingsObject(userId);
+  const buffer = await buildExpenseWorkbookBuffer({
+    transactions: rows,
+    settings,
+    scopeLabel,
+    userName: req.user.displayName || settings.userName || 'Student',
+    monthCountOverride,
+  });
+
+  const safeSlug = fileSlug.replace(/[^a-zA-Z0-9._-]/g, '-');
+  res.setHeader(
+    'Content-Type',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  );
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="dayos-expense-report-${safeSlug}.xlsx"`
+  );
+  res.setHeader('Cache-Control', 'no-store');
+  res.send(buffer);
+});
+
 app.get('/api/transactions', async (req, res) => {
   const userId = req.user.id;
   const month = req.query.month ? String(req.query.month) : null;
