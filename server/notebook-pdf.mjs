@@ -166,10 +166,27 @@ function wrapMonoLines(doc, text, maxWidth, fontSize) {
   return out;
 }
 
-function modeLabel(mode) {
-  if (mode === 'code') return 'Code Only';
-  if (mode === 'output') return 'Output Only';
-  return 'Code + Output';
+function formatDisplayTitle(rawTitle) {
+  const cleaned = String(rawTitle || 'Colab Notebook')
+    .trim()
+    .replace(/\.(ipynb|pdf)$/i, '')
+    .replace(/[_]+/g, ' ')
+    .replace(/([A-Za-z0-9])-([A-Za-z0-9])/g, '$1 $2')
+    .replace(/\b(assignemnt|assignmnet|asignment|assigment|assignement|assignment|lab|exp|experiment|practical|unit|chapter|task|hw|homework)(\d+)\b/gi, '$1 $2')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return 'Colab Notebook';
+  return cleaned
+    .split(' ')
+    .map((word) => {
+      if (word === '-' || word === '&' || word === '+') return word;
+      if (/^(assignemnt|assignmnet|asignment|assigment|assignement)$/i.test(word)) {
+        return 'Assignment';
+      }
+      if (/^[A-Z0-9]{2,}$/.test(word)) return word;
+      return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+    })
+    .join(' ');
 }
 
 export function sanitizePdfFilename(rawTitle, mode = 'both') {
@@ -291,6 +308,7 @@ export function renderNotebookToPdf({
 }) {
   const validMode = mode === 'code' || mode === 'output' ? mode : 'both';
   const cells = Array.isArray(notebook?.cells) ? notebook.cells : [];
+  const displayTitle = formatDisplayTitle(title);
 
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({
@@ -304,7 +322,7 @@ export function renderNotebookToPdf({
       bufferPages: true,
       autoFirstPage: true,
       info: {
-        Title: sanitizeForPdf(title || 'Colab Notebook'),
+        Title: sanitizeForPdf(displayTitle),
         Author: 'DayOS Google Colab Runner',
         Creator: 'DayOS',
       },
@@ -545,54 +563,35 @@ export function renderNotebookToPdf({
       doc.y += 4;
     };
 
-    // Crisp, ink-saving print header
-    const displayTitle = String(title || 'Colab Notebook').replace(/\.ipynb$/i, '');
-    const exportDate = new Date().toLocaleString('en-IN', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true,
-      timeZone: 'Asia/Kolkata',
-    });
+    // Clean, minimal header
     const codeCount = cells.filter((c) => c.cell_type === 'code').length;
-    const outputCellCount = cells.filter(
-      (c) => c.cell_type === 'code' && Array.isArray(c.outputs) && c.outputs.length > 0
-    ).length;
 
-    doc.y = PAGE_MARGIN_TOP;
+    const headerY = PAGE_MARGIN_TOP;
     doc
       .font('Helvetica-Bold')
-      .fontSize(14)
+      .fontSize(19)
       .fillColor(COLORS.headerAccent)
-      .text(sanitizeForPdf(displayTitle), PAGE_MARGIN_X, doc.y, {
+      .text(sanitizeForPdf(displayTitle), PAGE_MARGIN_X, headerY, {
         width: contentWidth,
         ellipsis: true,
         lineBreak: false,
       });
-    doc.y += 17;
 
-    const subtitle = `${modeLabel(validMode)}  |  ${codeCount} code cell${codeCount === 1 ? '' : 's'} (${outputCellCount} with output)  |  ${exportDate} IST`;
-    doc
-      .font('Helvetica')
-      .fontSize(7.6)
-      .fillColor(COLORS.subtle)
-      .text(sanitizeForPdf(subtitle), PAGE_MARGIN_X, doc.y, {
-        width: contentWidth,
-        lineBreak: false,
-      });
-    doc.y += 12;
-
+    const ruleY = headerY + 26;
     doc
       .save()
-      .moveTo(PAGE_MARGIN_X, doc.y)
-      .lineTo(PAGE_MARGIN_X + contentWidth, doc.y)
-      .lineWidth(1.2)
+      .moveTo(PAGE_MARGIN_X, ruleY)
+      .lineTo(PAGE_MARGIN_X + contentWidth, ruleY)
+      .lineWidth(0.6)
+      .strokeColor(COLORS.border)
+      .stroke()
+      .moveTo(PAGE_MARGIN_X, ruleY)
+      .lineTo(PAGE_MARGIN_X + 64, ruleY)
+      .lineWidth(2)
       .strokeColor(COLORS.headerAccent)
       .stroke()
       .restore();
-    doc.y += 10;
+    doc.y = ruleY + 14;
 
     let renderedAny = false;
     let codeIndex = 0;
@@ -725,12 +724,11 @@ export function renderNotebookToPdf({
         .font('Helvetica')
         .fontSize(7)
         .fillColor(COLORS.subtle)
-        .text(
-          sanitizeForPdf(`${displayTitle}  -  ${modeLabel(validMode)}`),
-          PAGE_MARGIN_X,
-          footerY,
-          { width: contentWidth - 80, ellipsis: true, lineBreak: false }
-        )
+        .text(sanitizeForPdf(displayTitle), PAGE_MARGIN_X, footerY, {
+          width: contentWidth - 80,
+          ellipsis: true,
+          lineBreak: false,
+        })
         .text(
           `Page ${i - range.start + 1} of ${range.count}`,
           PAGE_MARGIN_X,
