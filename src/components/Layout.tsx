@@ -386,7 +386,11 @@ export function Layout({
 
       {/* Sleek Top Navigation Bar (Linear / Vercel style) */}
       <header className="border-b border-white/[0.08] bg-[#050506]/85 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
+        <div
+          className={`mx-auto flex items-center justify-between gap-3 px-4 py-2.5 sm:px-6 ${
+            fullBleed ? 'max-w-none' : 'max-w-7xl'
+          }`}
+        >
           {/* Brand + Active Sem */}
           <div className="flex items-center gap-3">
             <button
@@ -445,7 +449,9 @@ export function Layout({
         {/* Desktop Hairline Sub-Nav */}
         <div
           ref={desktopNavRef}
-          className="no-scrollbar mx-auto hidden w-full max-w-7xl items-center gap-0.5 overflow-x-auto px-4 sm:px-6 lg:flex"
+          className={`no-scrollbar mx-auto hidden w-full items-center gap-0.5 overflow-x-auto px-4 sm:px-6 lg:flex ${
+            fullBleed ? 'max-w-none' : 'max-w-7xl'
+          }`}
         >
           {navItems.map((item) => {
             const Icon = item.icon;
@@ -460,7 +466,9 @@ export function Layout({
                   e.preventDefault();
                   onNavigate(item.key);
                 }}
-                className={`relative flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 py-2 text-xs font-medium transition xl:px-3 ${
+                className={`relative flex shrink-0 items-center gap-1.5 whitespace-nowrap py-2 font-medium transition ${
+                  fullBleed ? 'px-2 text-[11px] xl:px-2.5 xl:text-xs' : 'px-2.5 text-xs xl:px-3'
+                } ${
                   active ? 'text-zinc-100' : 'text-zinc-500 hover:text-zinc-200'
                 }`}
               >

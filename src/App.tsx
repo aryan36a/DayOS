@@ -333,7 +333,12 @@ export function App() {
         onLogout={handleLogout}
         authDisabled={auth.authDisabled}
       >
-        <div key={auth.user?.id ?? 0}>
+        <div
+          key={auth.user?.id ?? 0}
+          className={
+            page === 'spotify' ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : undefined
+          }
+        >
         {page === 'overview' && (
           <OverviewPage
             settings={settings}

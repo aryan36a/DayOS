@@ -133,8 +133,13 @@ export function SpotifyPage() {
   const [addingToPlaylistId, setAddingToPlaylistId] = useState<string | null>(null);
 
   const toastTimerRef = useRef<number | null>(null);
+  const stageScrollRef = useRef<HTMLDivElement>(null);
   const playbackRef = useRef<SpotifyPlaybackState | null>(null);
   playbackRef.current = playback;
+
+  useEffect(() => {
+    stageScrollRef.current?.scrollTo({ top: 0 });
+  }, [view, activePlaylist?.id, activeAlbum?.id, activeArtist?.id]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -899,7 +904,7 @@ export function SpotifyPage() {
   // ---------------- LOADING / SETUP / CONNECT (centered in locked viewport) ----------------
   if (loadingStatus) {
     return (
-      <div className="flex h-full items-center justify-center bg-[#060608] font-mono text-xs text-zinc-500">
+      <div className="flex min-h-0 flex-1 items-center justify-center bg-[#060608] font-mono text-xs text-zinc-500">
         <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#1DB954]" />
         Loading Spotify Connect...
       </div>
@@ -908,7 +913,7 @@ export function SpotifyPage() {
 
   if (!status?.configured) {
     return (
-      <div className="flex h-full items-center justify-center overflow-y-auto bg-[#060608] p-4">
+      <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto bg-[#060608] p-4">
         <div className="w-full max-w-xl space-y-5 rounded-2xl border border-white/[0.08] bg-[#0b0b0f] p-6 sm:p-7">
           <div className="flex items-center gap-3.5">
             <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#1DB954]/15 text-[#1DB954]">
@@ -990,7 +995,7 @@ export function SpotifyPage() {
 
   if (!status.connected) {
     return (
-      <div className="flex h-full items-center justify-center overflow-y-auto bg-[#060608] p-4">
+      <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto bg-[#060608] p-4">
         <div className="w-full max-w-lg space-y-6 rounded-2xl border border-white/[0.08] bg-[#0b0b0f] p-8 text-center">
           <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-[#1DB954]/15 text-[#1DB954]">
             <Music2 className="h-8 w-8" />
@@ -1037,7 +1042,7 @@ export function SpotifyPage() {
       className={
         tabletMode
           ? 'fixed inset-0 z-[45] grid h-[100dvh] w-screen grid-cols-1 grid-rows-[minmax(0,1fr)] overflow-hidden bg-[#060608] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] text-zinc-100 lg:grid-cols-[204px_minmax(0,1fr)_320px] xl:grid-cols-[232px_minmax(0,1fr)_370px] 2xl:grid-cols-[248px_minmax(0,1fr)_410px]'
-          : 'grid h-full min-h-0 w-full grid-cols-1 grid-rows-[minmax(0,1fr)] overflow-hidden bg-[#060608] text-zinc-100 lg:grid-cols-[204px_minmax(0,1fr)_320px] xl:grid-cols-[232px_minmax(0,1fr)_370px] 2xl:grid-cols-[248px_minmax(0,1fr)_410px]'
+          : 'grid min-h-0 w-full flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] overflow-hidden bg-[#060608] text-zinc-100 lg:grid-cols-[204px_minmax(0,1fr)_320px] xl:grid-cols-[232px_minmax(0,1fr)_370px] 2xl:grid-cols-[248px_minmax(0,1fr)_410px]'
       }
     >
       {/* COLUMN 1: Sleek borderless sidebar */}
@@ -1127,7 +1132,7 @@ export function SpotifyPage() {
       {/* COLUMN 2: Locked center stage with slim single top bar */}
       <div className="flex h-full min-h-0 flex-col overflow-hidden bg-[#0b0b0e]">
         {/* Slim integrated top bar */}
-        <div className="flex shrink-0 items-center gap-2 border-b border-white/[0.07] px-3 py-2.5 sm:px-5">
+        <div className="flex shrink-0 items-center gap-2 border-b border-white/[0.07] px-3 py-2 sm:px-5 [@media(max-height:500px)]:py-1.5">
           <div className="relative min-w-0 flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
             <input
@@ -1142,7 +1147,7 @@ export function SpotifyPage() {
                 setSearchQuery(e.target.value);
               }}
               placeholder="Search songs, artists, albums, playlists..."
-              className="h-10 w-full rounded-full bg-white/[0.07] pl-9 pr-9 text-sm text-zinc-100 outline-none placeholder:text-zinc-500 focus:bg-white/[0.11] focus:ring-1 focus:ring-[#1DB954]/60"
+              className="h-9 w-full rounded-full bg-white/[0.07] pl-9 pr-9 text-sm text-zinc-100 outline-none placeholder:text-zinc-500 focus:bg-white/[0.11] focus:ring-1 focus:ring-[#1DB954]/60 sm:h-10 [@media(max-height:500px)]:h-8 [@media(max-height:500px)]:text-xs"
             />
             {searchQuery && (
               <button
@@ -1160,7 +1165,7 @@ export function SpotifyPage() {
             type="button"
             onClick={() => setTabletMode((m) => !m)}
             title={tabletMode ? 'Exit Fullscreen' : 'Fullscreen Tablet Deck'}
-            className={`inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors ${
+            className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors sm:h-10 [@media(max-height:500px)]:h-8 ${
               tabletMode
                 ? 'bg-[#1DB954]/15 text-[#1DB954]'
                 : 'bg-white/[0.06] text-zinc-300 hover:bg-white/[0.12] hover:text-white'
@@ -1175,14 +1180,14 @@ export function SpotifyPage() {
             onClick={() => setDisconnectOpen(true)}
             title="Disconnect Spotify"
             aria-label="Disconnect Spotify"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/[0.06] text-zinc-400 hover:bg-rose-500/15 hover:text-rose-300"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/[0.06] text-zinc-400 hover:bg-rose-500/15 hover:text-rose-300 sm:h-10 sm:w-10 [@media(max-height:500px)]:h-8 [@media(max-height:500px)]:w-8"
           >
             <LogOut className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Mobile / Portrait Tab Strip */}
-        <div className="no-scrollbar flex shrink-0 items-center gap-1 overflow-x-auto border-b border-white/[0.06] px-3 py-2 lg:hidden">
+        {/* Mobile / Portrait Tab Strip (fits all 6 tabs inside 390px without clipping) */}
+        <div className="grid shrink-0 grid-cols-6 gap-0.5 border-b border-white/[0.06] px-1.5 py-1 sm:flex sm:items-center sm:gap-1 sm:px-3 sm:py-1.5 lg:hidden [@media(max-height:500px)]:py-1">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active =
@@ -1194,12 +1199,14 @@ export function SpotifyPage() {
                 key={item.key}
                 type="button"
                 onClick={() => navigateView(item.key)}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium ${
-                  active ? 'bg-[#1DB954]/15 text-[#1DB954]' : 'bg-white/[0.05] text-zinc-400'
+                className={`inline-flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-lg py-1 text-[10px] font-medium sm:flex-row sm:gap-1.5 sm:rounded-full sm:px-3 sm:py-1.5 sm:text-xs [@media(max-height:500px)]:flex-row [@media(max-height:500px)]:gap-1 [@media(max-height:500px)]:py-1 ${
+                  active
+                    ? 'bg-[#1DB954]/15 text-[#1DB954]'
+                    : 'text-zinc-400 hover:bg-white/[0.05] sm:bg-white/[0.05]'
                 }`}
               >
-                <Icon className="h-3.5 w-3.5" />
-                {item.label}
+                <Icon className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{item.label}</span>
               </button>
             );
           })}
@@ -1222,9 +1229,8 @@ export function SpotifyPage() {
 
         {/* Inner scrollable viewport (ONLY this region scrolls, never the page) */}
         <div
-          className={`min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6 sm:py-4 lg:pb-5 ${
-            tabletMode ? 'pb-24' : 'pb-20'
-          }`}
+          ref={stageScrollRef}
+          className="min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6 sm:py-4 lg:pb-5 [@media(max-height:500px)]:py-2"
         >
           {/* PLAYLISTS GRID */}
           {view === 'playlists' && (
@@ -1331,8 +1337,8 @@ export function SpotifyPage() {
                 <ArrowLeft className="h-3.5 w-3.5" /> Playlists
               </button>
 
-              <div className="flex items-center gap-3 pb-2 sm:gap-4">
-                <div className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[#18181f] sm:h-24 sm:w-24">
+              <div className="flex items-center gap-3 pb-2 sm:gap-4 [@media(max-height:500px)]:pb-1">
+                <div className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[#18181f] sm:h-24 sm:w-24 [@media(max-height:500px)]:h-14 [@media(max-height:500px)]:w-14">
                   {activePlaylist.imageLarge || activePlaylist.imageSmall ? (
                     <img
                       src={activePlaylist.imageLarge || activePlaylist.imageSmall}
@@ -1906,6 +1912,48 @@ export function SpotifyPage() {
             </div>
           )}
         </div>
+
+        {/* MOBILE / PORTRAIT MINI PLAYER (docked flex footer inside Column 2 — never overlaps tracks!) */}
+        <div className="flex shrink-0 items-center gap-2.5 border-t border-white/[0.08] bg-[#0e0e13] px-3 py-2 sm:gap-3 lg:hidden [@media(max-height:500px)]:py-1.5">
+          <button
+            type="button"
+            onClick={() => setMobileDeckOpen(true)}
+            className="flex min-w-0 flex-1 items-center gap-2.5 text-left sm:gap-3"
+          >
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[#18181f] sm:h-10 sm:w-10">
+              {playback?.item?.album?.imageSmall ? (
+                <img src={playback.item.album.imageSmall} alt="" className="h-full w-full object-cover" />
+              ) : (
+                <Music2 className="h-4 w-4 text-zinc-500" />
+              )}
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-xs font-medium text-white sm:text-sm">
+                {playback?.item?.name || playback?.episodeTitle || 'Tap to open player'}
+              </p>
+              <p className="truncate text-[11px] text-zinc-400">
+                {playback?.device ? `${playback.device.name} · ` : ''}
+                {playback?.item ? formatArtists(playback.item.artists) : 'Spotify Connect'}
+              </p>
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleTogglePlay()}
+            aria-label={isPlaying ? 'Pause' : 'Play'}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white text-black active:scale-95 sm:h-10 sm:w-10"
+          >
+            {isPlaying ? <Pause className="h-4 w-4 fill-current sm:h-5 sm:w-5" /> : <Play className="ml-0.5 h-4 w-4 fill-current sm:h-5 sm:w-5" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleNext()}
+            aria-label="Next track"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/[0.08] text-zinc-100 active:scale-95 sm:h-9 sm:w-9"
+          >
+            <SkipForward className="h-4 w-4 fill-current" />
+          </button>
+        </div>
       </div>
 
       {/* COLUMN 3: Persistent Hero Now-Playing Console (17" tablet / desktop) */}
@@ -1933,54 +1981,6 @@ export function SpotifyPage() {
           onOpenAlbum={(id) => void openAlbum(id)}
           onOpenArtist={(id) => void openArtist(id)}
         />
-      </div>
-
-      {/* MOBILE / PORTRAIT MINI PLAYER */}
-      <div
-        className={`fixed inset-x-2 z-[46] flex items-center gap-2.5 rounded-2xl border border-white/[0.1] bg-[#0e0e13] px-3 py-2 shadow-xl sm:gap-3 lg:hidden ${
-          tabletMode
-            ? 'bottom-[calc(0.75rem+env(safe-area-inset-bottom))]'
-            : 'bottom-[calc(4.15rem+env(safe-area-inset-bottom))]'
-        }`}
-      >
-        <button
-          type="button"
-          onClick={() => setMobileDeckOpen(true)}
-          className="flex min-w-0 flex-1 items-center gap-3 text-left"
-        >
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[#18181f]">
-            {playback?.item?.album?.imageSmall ? (
-              <img src={playback.item.album.imageSmall} alt="" className="h-full w-full object-cover" />
-            ) : (
-              <Music2 className="h-5 w-5 text-zinc-500" />
-            )}
-          </div>
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-sm font-medium text-white">
-              {playback?.item?.name || playback?.episodeTitle || 'Tap to open player'}
-            </p>
-            <p className="truncate text-[11px] text-zinc-400">
-              {playback?.device ? `${playback.device.name} · ` : ''}
-              {playback?.item ? formatArtists(playback.item.artists) : 'Spotify Connect'}
-            </p>
-          </div>
-        </button>
-        <button
-          type="button"
-          onClick={() => void handleTogglePlay()}
-          aria-label={isPlaying ? 'Pause' : 'Play'}
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white text-black active:scale-95"
-        >
-          {isPlaying ? <Pause className="h-5 w-5 fill-current" /> : <Play className="ml-0.5 h-5 w-5 fill-current" />}
-        </button>
-        <button
-          type="button"
-          onClick={() => void handleNext()}
-          aria-label="Next track"
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/[0.08] text-zinc-100 active:scale-95"
-        >
-          <SkipForward className="h-4 w-4 fill-current" />
-        </button>
       </div>
 
       {/* MOBILE / PORTRAIT FULL NOW PLAYING */}
