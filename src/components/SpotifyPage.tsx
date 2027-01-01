@@ -172,10 +172,19 @@ export function SpotifyPage() {
 
   const loadStatus = useCallback(async () => {
     setLoadingStatus(true);
+    setError('');
     try {
       const data = await api.get<SpotifyStatus>(`${SPOTIFY_API}/status`);
+      if (typeof data?.configured !== 'boolean') {
+        setStatus(null);
+        setError(
+          'The backend did not return Spotify status yet. If you just deployed, wait a minute for the server to finish restarting and click Recheck.'
+        );
+        return;
+      }
       setStatus(data);
     } catch (e) {
+      setStatus(null);
       setError(e instanceof Error ? e.message : 'Failed to load Spotify status.');
     } finally {
       setLoadingStatus(false);
@@ -867,9 +876,15 @@ export function SpotifyPage() {
     }
   };
 
+  const displayRedirectUri =
+    status?.redirectUri ||
+    (typeof window !== 'undefined'
+      ? `${window.location.origin}/api/integrations/spotify/callback`
+      : 'https://dayos-cockpit.onrender.com/api/integrations/spotify/callback');
+
   const copyRedirectUri = () => {
-    if (!status?.redirectUri) return;
-    navigator.clipboard?.writeText(status.redirectUri).then(() => {
+    if (!displayRedirectUri) return;
+    navigator.clipboard?.writeText(displayRedirectUri).then(() => {
       setCopiedUri(true);
       window.setTimeout(() => setCopiedUri(false), 1800);
     });
@@ -973,7 +988,7 @@ export function SpotifyPage() {
           <li className="space-y-1.5">
             <span>2. Add this exact Redirect URI in your Spotify app settings:</span>
             <div className="flex items-center gap-2 rounded-xl border border-white/[0.1] bg-[#050506] px-3 py-2 font-mono text-xs text-zinc-200">
-              <span className="min-w-0 flex-1 truncate">{status?.redirectUri}</span>
+              <span className="min-w-0 flex-1 select-all truncate">{displayRedirectUri}</span>
               <button
                 type="button"
                 onClick={copyRedirectUri}
@@ -990,7 +1005,7 @@ export function SpotifyPage() {
           <li>
             3. Add these environment variables to your server (Render or <code className="text-zinc-300">.env</code>):
             <div className="mt-2 flex flex-wrap gap-1.5">
-              {(status?.missingConfig.length
+              {(status?.missingConfig?.length
                 ? status.missingConfig
                 : ['SPOTIFY_CLIENT_ID', 'SPOTIFY_CLIENT_SECRET', 'SPOTIFY_REDIRECT_URI']
               ).map((name) => (
@@ -1004,6 +1019,16 @@ export function SpotifyPage() {
             </div>
           </li>
         </ol>
+
+        {error && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
 
         <button
           type="button"
