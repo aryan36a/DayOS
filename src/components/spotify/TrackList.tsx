@@ -54,18 +54,16 @@ const TrackRow = React.memo(function TrackRow({
 
   return (
     <div
-      className={`group flex min-h-[60px] items-center gap-3 rounded-xl border px-2.5 py-2 transition-colors sm:px-3 ${
-        isCurrent
-          ? 'border-[#1DB954]/40 bg-[#1DB954]/[0.08]'
-          : 'border-transparent hover:border-white/[0.08] hover:bg-white/[0.04]'
+      className={`group flex min-h-[58px] items-center gap-3 border-b border-white/[0.04] px-2 py-2 transition-colors sm:px-3 ${
+        isCurrent ? 'bg-[#1DB954]/[0.07]' : 'hover:bg-white/[0.04]'
       }`}
     >
-      {/* Play / index */}
+      {/* Index / art */}
       <button
         type="button"
         onClick={() => onPlay(track, index)}
         disabled={!track.isPlayable}
-        className="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[#16161c] active:scale-95 disabled:opacity-40"
+        className="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-md bg-[#16161c] active:scale-95 disabled:opacity-40"
         aria-label={`Play ${track.name}`}
       >
         {thumb ? (
@@ -82,7 +80,7 @@ const TrackRow = React.memo(function TrackRow({
           <Music2 className="h-4 w-4 text-zinc-500" />
         )}
         <span
-          className={`absolute inset-0 flex items-center justify-center bg-black/45 transition-opacity ${
+          className={`absolute inset-0 flex items-center justify-center bg-black/50 transition-opacity ${
             isCurrent ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
           }`}
         >
@@ -98,7 +96,7 @@ const TrackRow = React.memo(function TrackRow({
         </span>
       </button>
 
-      {/* Main metadata (tap to play) */}
+      {/* Main metadata */}
       <button
         type="button"
         onClick={() => onPlay(track, index)}
@@ -160,33 +158,33 @@ const TrackRow = React.memo(function TrackRow({
                       onOpenAlbum(track.album.id);
                     }
                   }}
-                  className="hidden truncate hover:text-zinc-200 hover:underline sm:inline"
+                  className="hidden truncate text-zinc-500 hover:text-zinc-200 hover:underline sm:inline"
                 >
                   {track.album.name}
                 </span>
               ) : (
-                <span className="hidden truncate sm:inline">{sublabel || track.album.name}</span>
+                <span className="hidden truncate text-zinc-500 sm:inline">
+                  {sublabel || track.album.name}
+                </span>
               )}
             </>
           )}
         </div>
       </button>
 
-      {/* Played at / duration */}
       {playedAt && (
         <span className="hidden shrink-0 font-mono text-[11px] text-zinc-500 md:inline">
           {formatRelativePlayedAt(playedAt)}
         </span>
       )}
 
-      {/* Touch-friendly actions */}
-      <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+      {/* Touch actions */}
+      <div className="flex shrink-0 items-center gap-0.5">
         <button
           type="button"
           onClick={() => onToggleLike(track, !isLiked)}
-          title={isLiked ? 'Remove from Liked Songs' : 'Save to Liked Songs'}
           aria-label={isLiked ? `Unlike ${track.name}` : `Like ${track.name}`}
-          className={`flex h-10 w-10 items-center justify-center rounded-lg transition-colors active:scale-95 ${
+          className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors active:scale-95 ${
             isLiked
               ? 'text-[#1DB954] hover:bg-[#1DB954]/10'
               : 'text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200'
@@ -198,9 +196,8 @@ const TrackRow = React.memo(function TrackRow({
         <button
           type="button"
           onClick={() => onAddToQueue(track)}
-          title="Add to queue"
           aria-label={`Add ${track.name} to queue`}
-          className="flex h-10 w-10 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200 active:scale-95"
+          className="flex h-9 w-9 items-center justify-center rounded-full text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200 active:scale-95"
         >
           <ListPlus className="h-4 w-4" />
         </button>
@@ -208,9 +205,8 @@ const TrackRow = React.memo(function TrackRow({
         <button
           type="button"
           onClick={() => onAddToPlaylist(track)}
-          title="Add to playlist"
           aria-label={`Add ${track.name} to playlist`}
-          className="hidden h-10 w-10 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200 active:scale-95 sm:flex"
+          className="hidden h-9 w-9 items-center justify-center rounded-full text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200 active:scale-95 sm:flex"
         >
           <Plus className="h-4 w-4" />
         </button>
@@ -219,9 +215,8 @@ const TrackRow = React.memo(function TrackRow({
           <button
             type="button"
             onClick={() => onRemove(track)}
-            title="Remove from playlist"
             aria-label={`Remove ${track.name} from playlist`}
-            className="flex h-10 w-10 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-rose-500/15 hover:text-rose-300 active:scale-95"
+            className="flex h-9 w-9 items-center justify-center rounded-full text-zinc-500 transition-colors hover:bg-rose-500/15 hover:text-rose-300 active:scale-95"
           >
             <Trash2 className="h-4 w-4" />
           </button>
@@ -275,14 +270,14 @@ export const TrackList = React.memo(function TrackList({
 }: TrackListProps) {
   if (items.length === 0) {
     return (
-      <div className="rounded-xl border border-dashed border-white/[0.1] bg-[#0a0a0d] px-4 py-10 text-center text-sm text-zinc-500">
+      <div className="py-12 text-center text-sm text-zinc-500">
         {emptyText}
       </div>
     );
   }
 
   return (
-    <div className="space-y-0.5">
+    <div>
       {items.map((entry, idx) => (
         <TrackRow
           key={entry.key}

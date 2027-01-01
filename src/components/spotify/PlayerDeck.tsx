@@ -99,19 +99,19 @@ export const PlayerDeck = React.memo(function PlayerDeck({
 }: PlayerDeckProps) {
   const track = playback?.item ?? null;
   const durationMs = track?.durationMs || playback?.episodeDurationMs || 0;
-  const coverUrl = track?.album?.imageLarge || track?.album?.imageSmall || playback?.episodeImage || '';
+  const coverUrl =
+    track?.album?.imageLarge || track?.album?.imageSmall || playback?.episodeImage || '';
   const isPlaying = Boolean(playback?.isPlaying);
   const title = track?.name || playback?.episodeTitle || 'Nothing Playing';
   const subtitle = track
     ? formatArtists(track.artists)
-    : playback?.episodeShow || 'Pick a song or playlist to start listening';
+    : playback?.episodeShow || 'Choose a track or playlist';
 
   const [displayMs, setDisplayMs] = useState(playback?.progressMs || 0);
   const [draggingMs, setDraggingMs] = useState<number | null>(null);
   const [draftVolume, setDraftVolume] = useState<number | null>(null);
   const lastMutedVolRef = useRef<number>(60);
 
-  // Sync progress whenever backend snapshot updates
   useEffect(() => {
     setDisplayMs(playback?.progressMs || 0);
   }, [playback?.progressMs, playback?.timestamp, track?.uri]);
@@ -167,52 +167,47 @@ export const PlayerDeck = React.memo(function PlayerDeck({
   return (
     <section
       aria-label="Now Playing"
-      className="flex h-full flex-col justify-between gap-4 rounded-2xl border border-white/[0.08] bg-[#0a0a0d] p-4 sm:p-5"
+      className="flex h-full min-h-0 flex-col bg-[#08080b] px-5 py-4"
     >
       {compactHeader}
 
-      {/* Top row: active device badge + queue button */}
-      <div className="flex items-center justify-between gap-2">
+      {/* Top status strip */}
+      <div className="flex shrink-0 items-center justify-between gap-2 pb-3">
         <button
           type="button"
           onClick={onOpenDevices}
-          className={`inline-flex min-w-0 items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors active:scale-[0.98] ${
-            activeDevice?.isActive
-              ? 'border-[#1DB954]/35 bg-[#1DB954]/10 text-[#1DB954]'
-              : 'border-white/[0.1] bg-[#121217] text-zinc-300 hover:border-white/25'
+          className={`inline-flex min-w-0 items-center gap-2 text-xs font-medium transition-colors ${
+            activeDevice?.isActive ? 'text-[#1DB954]' : 'text-zinc-400 hover:text-zinc-100'
           }`}
         >
-          {activeDevice ? (
-            <>
-              <DeviceIcon device={activeDevice} className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">{activeDevice.name}</span>
-              <span className="hidden shrink-0 font-mono text-[10px] opacity-75 sm:inline">
-                · {getDeviceLabel(activeDevice)}
-              </span>
-            </>
-          ) : (
-            <>
-              <Speaker className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">Select Device</span>
-            </>
+          <span
+            className={`h-2 w-2 shrink-0 rounded-full ${
+              activeDevice?.isActive ? 'bg-[#1DB954]' : 'bg-zinc-600'
+            }`}
+          />
+          <span className="truncate">
+            {activeDevice ? activeDevice.name : 'No active device'}
+          </span>
+          {activeDevice && (
+            <span className="hidden shrink-0 font-mono text-[10px] opacity-70 sm:inline">
+              {getDeviceLabel(activeDevice)}
+            </span>
           )}
         </button>
 
         <button
           type="button"
           onClick={onOpenQueue}
-          title="Open Queue"
-          aria-label="Open Queue"
-          className="flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#121217] px-2.5 text-xs font-medium text-zinc-300 transition-colors hover:border-white/20 hover:text-white active:scale-95"
+          className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-100"
         >
           <ListMusic className="h-3.5 w-3.5" />
-          <span>Queue</span>
+          Queue
         </button>
       </div>
 
-      {/* Album art */}
-      <div className="mx-auto w-full max-w-[290px]">
-        <div className="relative aspect-square w-full overflow-hidden rounded-2xl border border-white/[0.08] bg-[#131318]">
+      {/* Hero Artwork (auto-fits available viewport height with zero overflow!) */}
+      <div className="flex min-h-0 flex-1 items-center justify-center py-2">
+        <div className="aspect-square max-h-full w-full max-w-[340px] overflow-hidden rounded-2xl bg-[#121218]">
           {coverUrl ? (
             <img
               src={coverUrl}
@@ -223,287 +218,289 @@ export const PlayerDeck = React.memo(function PlayerDeck({
             />
           ) : (
             <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-zinc-600">
-              <Music2 className="h-14 w-14" />
-              <span className="font-mono text-[11px]">Spotify Connect</span>
+              <Music2 className="h-14 w-14 opacity-50" />
+              <span className="font-mono text-[11px] uppercase tracking-widest opacity-60">
+                Spotify
+              </span>
             </div>
           )}
         </div>
       </div>
 
-      {/* Track Title + Artist + Like */}
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <h2 className="truncate text-lg font-semibold tracking-tight text-zinc-50 sm:text-xl">
-            {title}
-          </h2>
-          {track?.artists?.[0]?.id && onOpenArtist ? (
-            <button
-              type="button"
-              onClick={() => onOpenArtist(track.artists[0].id)}
-              className="mt-0.5 block max-w-full truncate text-left text-sm text-zinc-400 hover:text-zinc-200 hover:underline"
-            >
-              {subtitle}
-            </button>
-          ) : (
-            <p className="mt-0.5 truncate text-sm text-zinc-400">{subtitle}</p>
-          )}
-          {track?.album?.name && (
-            track.album.id && onOpenAlbum ? (
+      {/* Bottom Controls Cluster (always pinned cleanly inside frame) */}
+      <div className="shrink-0 space-y-4 pt-3">
+        {/* Track Info + Like / Add */}
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <h2 className="truncate text-xl font-bold tracking-tight text-white">
+              {title}
+            </h2>
+            <div className="mt-0.5 flex items-center gap-1.5 truncate text-sm text-zinc-400">
+              {track?.artists?.[0]?.id && onOpenArtist ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenArtist(track.artists[0].id)}
+                  className="truncate hover:text-zinc-100 hover:underline"
+                >
+                  {subtitle}
+                </button>
+              ) : (
+                <span className="truncate">{subtitle}</span>
+              )}
+              {track?.album?.name && (
+                <>
+                  <span className="text-zinc-600">·</span>
+                  {track.album.id && onOpenAlbum ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenAlbum(track.album.id)}
+                      className="truncate text-zinc-500 hover:text-zinc-200 hover:underline"
+                    >
+                      {track.album.name}
+                    </button>
+                  ) : (
+                    <span className="truncate text-zinc-500">{track.album.name}</span>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+
+          {track && (
+            <div className="flex shrink-0 items-center gap-0.5">
               <button
                 type="button"
-                onClick={() => onOpenAlbum(track.album.id)}
-                className="mt-0.5 block max-w-full truncate text-left font-mono text-[11px] text-zinc-500 hover:text-zinc-300 hover:underline"
+                onClick={() => onToggleLike(track, !isLiked)}
+                aria-label={isLiked ? 'Unlike track' : 'Like track'}
+                className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors active:scale-95 ${
+                  isLiked
+                    ? 'text-[#1DB954] hover:bg-[#1DB954]/10'
+                    : 'text-zinc-400 hover:bg-white/[0.06] hover:text-white'
+                }`}
               >
-                {track.album.name}
+                <Heart className={`h-5 w-5 ${isLiked ? 'fill-[#1DB954]' : ''}`} />
+              </button>
+              {onAddToPlaylist && (
+                <button
+                  type="button"
+                  onClick={() => onAddToPlaylist(track)}
+                  aria-label="Add track to playlist"
+                  className="flex h-10 w-10 items-center justify-center rounded-full text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-white active:scale-95"
+                >
+                  <ListPlus className="h-5 w-5" />
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Seek Bar */}
+        <div className="space-y-1">
+          <div className="relative flex h-6 items-center">
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.14]">
+              <div
+                className="h-full rounded-full bg-[#1DB954]"
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={Math.max(1, durationMs)}
+              step={1000}
+              value={Math.min(shownMs, Math.max(1, durationMs))}
+              disabled={durationMs <= 0}
+              aria-label="Seek track position"
+              onChange={(e) => setDraggingMs(Number(e.target.value))}
+              onMouseUp={(e) => commitSeek(Number((e.target as HTMLInputElement).value))}
+              onTouchEnd={(e) => commitSeek(Number((e.target as HTMLInputElement).value))}
+              onKeyUp={(e) => commitSeek(Number((e.target as HTMLInputElement).value))}
+              className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
+            />
+          </div>
+          <div className="flex items-center justify-between font-mono text-[11px] tabular-nums text-zinc-500">
+            <span>{formatDuration(shownMs)}</span>
+            <span>{formatDuration(durationMs)}</span>
+          </div>
+        </div>
+
+        {/* Transport Controls */}
+        <div className="flex items-center justify-between px-1">
+          <button
+            type="button"
+            onClick={onToggleShuffle}
+            disabled={!playback}
+            aria-label={playback?.shuffleState ? 'Disable shuffle' : 'Enable shuffle'}
+            className={`flex h-11 w-11 items-center justify-center rounded-full transition-colors active:scale-95 disabled:opacity-30 ${
+              playback?.shuffleState
+                ? 'text-[#1DB954] hover:bg-[#1DB954]/10'
+                : 'text-zinc-400 hover:bg-white/[0.06] hover:text-white'
+            }`}
+          >
+            <Shuffle className="h-5 w-5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onPrevious}
+            disabled={!playback && devices.length === 0}
+            aria-label="Previous track"
+            className="flex h-12 w-12 items-center justify-center rounded-full text-zinc-100 transition-colors hover:bg-white/[0.07] active:scale-95 disabled:opacity-30"
+          >
+            <SkipBack className="h-6 w-6 fill-current" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onTogglePlay}
+            disabled={busyAction === 'play' || busyAction === 'pause'}
+            aria-label={isPlaying ? 'Pause' : 'Play'}
+            className="flex h-16 w-16 items-center justify-center rounded-full bg-white text-black transition-transform hover:scale-[1.03] active:scale-95 disabled:opacity-60"
+          >
+            {busyAction === 'play' || busyAction === 'pause' ? (
+              <Loader2 className="h-7 w-7 animate-spin" />
+            ) : isPlaying ? (
+              <Pause className="h-7 w-7 fill-current" />
+            ) : (
+              <Play className="ml-0.5 h-7 w-7 fill-current" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onNext}
+            disabled={!playback && devices.length === 0}
+            aria-label="Next track"
+            className="flex h-12 w-12 items-center justify-center rounded-full text-zinc-100 transition-colors hover:bg-white/[0.07] active:scale-95 disabled:opacity-30"
+          >
+            <SkipForward className="h-6 w-6 fill-current" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onCycleRepeat}
+            disabled={!playback}
+            aria-label={`Repeat mode: ${playback?.repeatState || 'off'}`}
+            className={`flex h-11 w-11 items-center justify-center rounded-full transition-colors active:scale-95 disabled:opacity-30 ${
+              playback && playback.repeatState !== 'off'
+                ? 'text-[#1DB954] hover:bg-[#1DB954]/10'
+                : 'text-zinc-400 hover:bg-white/[0.06] hover:text-white'
+            }`}
+          >
+            <RepeatIcon className="h-5 w-5" />
+          </button>
+        </div>
+
+        {/* Minimal Volume Row */}
+        <div className="flex items-center gap-2 pt-1">
+          <button
+            type="button"
+            onClick={handleMuteToggle}
+            disabled={!supportsVolume}
+            aria-label={shownVolume === 0 ? 'Unmute' : 'Mute'}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-zinc-400 hover:bg-white/[0.06] hover:text-white disabled:opacity-35"
+          >
+            {shownVolume === 0 ? (
+              <VolumeX className="h-4 w-4" />
+            ) : shownVolume < 50 ? (
+              <Volume1 className="h-4 w-4" />
+            ) : (
+              <Volume2 className="h-4 w-4" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            disabled={!supportsVolume}
+            onClick={() => handleVolumeCommit(shownVolume - 5)}
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs text-zinc-400 hover:bg-white/[0.07] hover:text-white disabled:opacity-30"
+            aria-label="Volume down"
+          >
+            −
+          </button>
+
+          <div className="relative flex h-6 flex-1 items-center">
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.14]">
+              <div
+                className={`h-full rounded-full ${supportsVolume ? 'bg-zinc-200' : 'bg-zinc-700'}`}
+                style={{ width: `${supportsVolume ? shownVolume : 0}%` }}
+              />
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={supportsVolume ? shownVolume : 0}
+              disabled={!supportsVolume}
+              aria-label="Volume"
+              onChange={(e) => setDraftVolume(Number(e.target.value))}
+              onMouseUp={(e) => handleVolumeCommit(Number((e.target as HTMLInputElement).value))}
+              onTouchEnd={(e) => handleVolumeCommit(Number((e.target as HTMLInputElement).value))}
+              onKeyUp={(e) => handleVolumeCommit(Number((e.target as HTMLInputElement).value))}
+              className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
+            />
+          </div>
+
+          <button
+            type="button"
+            disabled={!supportsVolume}
+            onClick={() => handleVolumeCommit(shownVolume + 5)}
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs text-zinc-400 hover:bg-white/[0.07] hover:text-white disabled:opacity-30"
+            aria-label="Volume up"
+          >
+            +
+          </button>
+
+          <span className="w-9 shrink-0 text-right font-mono text-[11px] tabular-nums text-zinc-500">
+            {supportsVolume ? `${shownVolume}%` : '—'}
+          </span>
+        </div>
+
+        {/* Clean 1-Tap Device Bar */}
+        <div className="flex items-center gap-1.5 border-t border-white/[0.07] pt-3">
+          <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
+            {devices.length === 0 ? (
+              <button
+                type="button"
+                onClick={onOpenDevices}
+                className="text-xs text-zinc-500 hover:text-zinc-200"
+              >
+                No devices found · tap to connect Alexa / laptop / phone
               </button>
             ) : (
-              <p className="mt-0.5 truncate font-mono text-[11px] text-zinc-500">
-                {track.album.name}
-              </p>
-            )
-          )}
-        </div>
-
-        {track && (
-          <div className="flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              onClick={() => onToggleLike(track, !isLiked)}
-              aria-label={isLiked ? 'Unlike current track' : 'Like current track'}
-              className={`flex h-11 w-11 items-center justify-center rounded-xl border transition-colors active:scale-95 ${
-                isLiked
-                  ? 'border-[#1DB954]/35 bg-[#1DB954]/10 text-[#1DB954]'
-                  : 'border-white/[0.08] bg-[#121217] text-zinc-400 hover:text-zinc-100'
-              }`}
-            >
-              <Heart className={`h-5 w-5 ${isLiked ? 'fill-[#1DB954]' : ''}`} />
-            </button>
-            {onAddToPlaylist && (
-              <button
-                type="button"
-                onClick={() => onAddToPlaylist(track)}
-                title="Add to playlist"
-                aria-label="Add current track to playlist"
-                className="flex h-11 w-11 items-center justify-center rounded-xl border border-white/[0.08] bg-[#121217] text-zinc-400 transition-colors hover:text-zinc-100 active:scale-95"
-              >
-                <ListPlus className="h-5 w-5" />
-              </button>
+              devices.slice(0, 6).map((dev) => {
+                const active = dev.isActive || (!playback?.device && dev.id === selectedDeviceId);
+                return (
+                  <button
+                    key={dev.id}
+                    type="button"
+                    disabled={dev.isRestricted || busyAction === `device:${dev.id}`}
+                    onClick={() => onTransferDevice(dev.id, isPlaying)}
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors active:scale-95 disabled:opacity-40 ${
+                      active
+                        ? 'bg-[#1DB954]/15 text-[#1DB954]'
+                        : 'bg-white/[0.05] text-zinc-400 hover:bg-white/[0.1] hover:text-zinc-100'
+                    }`}
+                  >
+                    <DeviceIcon device={dev} className="h-3.5 w-3.5 shrink-0" />
+                    <span className="max-w-[120px] truncate">{dev.name}</span>
+                  </button>
+                );
+              })
             )}
           </div>
-        )}
-      </div>
-
-      {/* Seek bar */}
-      <div className="space-y-1.5">
-        <div className="relative flex h-7 items-center">
-          <div className="h-2 w-full overflow-hidden rounded-full bg-white/[0.12]">
-            <div
-              className="h-full rounded-full bg-[#1DB954]"
-              style={{ width: `${progressPct}%` }}
-            />
-          </div>
-          <input
-            type="range"
-            min={0}
-            max={Math.max(1, durationMs)}
-            step={1000}
-            value={Math.min(shownMs, Math.max(1, durationMs))}
-            disabled={durationMs <= 0}
-            aria-label="Seek track position"
-            onChange={(e) => setDraggingMs(Number(e.target.value))}
-            onMouseUp={(e) => commitSeek(Number((e.target as HTMLInputElement).value))}
-            onTouchEnd={(e) => commitSeek(Number((e.target as HTMLInputElement).value))}
-            onKeyUp={(e) => commitSeek(Number((e.target as HTMLInputElement).value))}
-            className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
-          />
-        </div>
-        <div className="flex items-center justify-between font-mono text-[11px] tabular-nums text-zinc-500">
-          <span>{formatDuration(shownMs)}</span>
-          <span>{formatDuration(durationMs)}</span>
-        </div>
-      </div>
-
-      {/* Big tactile transport buttons for 17-inch tablet */}
-      <div className="flex items-center justify-between gap-2 px-1">
-        <button
-          type="button"
-          onClick={onToggleShuffle}
-          disabled={!playback}
-          aria-label={playback?.shuffleState ? 'Disable shuffle' : 'Enable shuffle'}
-          className={`flex h-12 w-12 items-center justify-center rounded-xl border transition-colors active:scale-95 disabled:opacity-35 ${
-            playback?.shuffleState
-              ? 'border-[#1DB954]/40 bg-[#1DB954]/12 text-[#1DB954]'
-              : 'border-white/[0.06] bg-[#121217] text-zinc-400 hover:text-zinc-100'
-          }`}
-        >
-          <Shuffle className="h-5 w-5" />
-        </button>
-
-        <button
-          type="button"
-          onClick={onPrevious}
-          disabled={!playback && devices.length === 0}
-          aria-label="Previous track"
-          className="flex h-12 w-12 items-center justify-center rounded-xl border border-white/[0.08] bg-[#121217] text-zinc-100 transition-colors hover:border-white/25 hover:bg-white/[0.08] active:scale-95 disabled:opacity-35"
-        >
-          <SkipBack className="h-5 w-5 fill-current" />
-        </button>
-
-        <button
-          type="button"
-          onClick={onTogglePlay}
-          disabled={busyAction === 'play' || busyAction === 'pause'}
-          aria-label={isPlaying ? 'Pause' : 'Play'}
-          className="flex h-16 w-16 items-center justify-center rounded-full bg-[#1DB954] text-black transition-transform hover:bg-[#22c95d] active:scale-95 disabled:opacity-60"
-        >
-          {busyAction === 'play' || busyAction === 'pause' ? (
-            <Loader2 className="h-7 w-7 animate-spin" />
-          ) : isPlaying ? (
-            <Pause className="h-7 w-7 fill-current" />
-          ) : (
-            <Play className="ml-0.5 h-7 w-7 fill-current" />
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={onNext}
-          disabled={!playback && devices.length === 0}
-          aria-label="Next track"
-          className="flex h-12 w-12 items-center justify-center rounded-xl border border-white/[0.08] bg-[#121217] text-zinc-100 transition-colors hover:border-white/25 hover:bg-white/[0.08] active:scale-95 disabled:opacity-35"
-        >
-          <SkipForward className="h-5 w-5 fill-current" />
-        </button>
-
-        <button
-          type="button"
-          onClick={onCycleRepeat}
-          disabled={!playback}
-          aria-label={`Repeat mode: ${playback?.repeatState || 'off'}`}
-          className={`flex h-12 w-12 items-center justify-center rounded-xl border transition-colors active:scale-95 disabled:opacity-35 ${
-            playback && playback.repeatState !== 'off'
-              ? 'border-[#1DB954]/40 bg-[#1DB954]/12 text-[#1DB954]'
-              : 'border-white/[0.06] bg-[#121217] text-zinc-400 hover:text-zinc-100'
-          }`}
-        >
-          <RepeatIcon className="h-5 w-5" />
-        </button>
-      </div>
-
-      {/* Volume controls */}
-      <div className="space-y-2 rounded-xl border border-white/[0.07] bg-[#0f0f13] px-3 py-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleMuteToggle}
-              disabled={!supportsVolume}
-              aria-label={shownVolume === 0 ? 'Unmute' : 'Mute'}
-              className="flex h-9 w-9 items-center justify-center rounded-lg text-zinc-300 hover:bg-white/[0.06] disabled:opacity-40"
-            >
-              {shownVolume === 0 ? (
-                <VolumeX className="h-4 w-4" />
-              ) : shownVolume < 50 ? (
-                <Volume1 className="h-4 w-4" />
-              ) : (
-                <Volume2 className="h-4 w-4" />
-              )}
-            </button>
-            <span className="font-mono text-xs tabular-nums text-zinc-300">
-              {supportsVolume ? `${shownVolume}%` : 'Fixed'}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              disabled={!supportsVolume}
-              onClick={() => handleVolumeCommit(shownVolume - 5)}
-              className="flex h-8 w-8 items-center justify-center rounded-md border border-white/[0.08] bg-[#17171d] font-mono text-xs text-zinc-200 hover:bg-white/[0.1] active:scale-95 disabled:opacity-35"
-              aria-label="Decrease volume"
-            >
-              −
-            </button>
-            <button
-              type="button"
-              disabled={!supportsVolume}
-              onClick={() => handleVolumeCommit(shownVolume + 5)}
-              className="flex h-8 w-8 items-center justify-center rounded-md border border-white/[0.08] bg-[#17171d] font-mono text-xs text-zinc-200 hover:bg-white/[0.1] active:scale-95 disabled:opacity-35"
-              aria-label="Increase volume"
-            >
-              +
-            </button>
-          </div>
-        </div>
-
-        <div className="relative flex h-6 items-center">
-          <div className="h-2 w-full overflow-hidden rounded-full bg-white/[0.12]">
-            <div
-              className={`h-full rounded-full ${supportsVolume ? 'bg-zinc-100' : 'bg-zinc-700'}`}
-              style={{ width: `${supportsVolume ? shownVolume : 0}%` }}
-            />
-          </div>
-          <input
-            type="range"
-            min={0}
-            max={100}
-            step={1}
-            value={supportsVolume ? shownVolume : 0}
-            disabled={!supportsVolume}
-            aria-label="Volume"
-            onChange={(e) => setDraftVolume(Number(e.target.value))}
-            onMouseUp={(e) => handleVolumeCommit(Number((e.target as HTMLInputElement).value))}
-            onTouchEnd={(e) => handleVolumeCommit(Number((e.target as HTMLInputElement).value))}
-            onKeyUp={(e) => handleVolumeCommit(Number((e.target as HTMLInputElement).value))}
-            className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
-          />
-        </div>
-      </div>
-
-      {/* Quick device switcher chips (Alexa / Laptop / Phone) */}
-      <div className="space-y-2 border-t border-white/[0.06] pt-3">
-        <div className="flex items-center justify-between">
-          <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-            Play On
-          </span>
           <button
             type="button"
             onClick={onRefreshDevices}
             disabled={loadingDevices}
-            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200 disabled:opacity-40"
+            title="Refresh devices"
+            aria-label="Refresh devices"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200 disabled:opacity-40"
           >
-            <RefreshCw className={`h-3 w-3 ${loadingDevices ? 'animate-spin' : ''}`} />
-            Refresh
+            <RefreshCw className={`h-3.5 w-3.5 ${loadingDevices ? 'animate-spin' : ''}`} />
           </button>
         </div>
-
-        {devices.length === 0 ? (
-          <p className="text-[11px] leading-relaxed text-zinc-500">
-            No devices online yet. Say <span className="text-zinc-300">&ldquo;Alexa, Spotify Connect&rdquo;</span> or open Spotify on your phone or laptop.
-          </p>
-        ) : (
-          <div className="flex flex-wrap gap-1.5">
-            {devices.slice(0, 6).map((dev) => {
-              const active = dev.isActive || (!playback?.device && dev.id === selectedDeviceId);
-              return (
-                <button
-                  key={dev.id}
-                  type="button"
-                  disabled={dev.isRestricted || busyAction === `device:${dev.id}`}
-                  onClick={() => onTransferDevice(dev.id, isPlaying)}
-                  className={`inline-flex max-w-full items-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors active:scale-95 disabled:opacity-40 ${
-                    active
-                      ? 'border-[#1DB954]/45 bg-[#1DB954]/12 text-[#1DB954]'
-                      : 'border-white/[0.08] bg-[#121217] text-zinc-300 hover:border-white/25 hover:text-white'
-                  }`}
-                >
-                  <DeviceIcon device={dev} className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">{dev.name}</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
       </div>
     </section>
   );

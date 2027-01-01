@@ -267,8 +267,16 @@ export function Layout({
     }
   }
 
+  const fullBleed = page === 'spotify';
+
   return (
-    <div className="flex min-h-screen flex-col bg-[#050506] text-zinc-100 pb-[calc(4.75rem+env(safe-area-inset-bottom))] lg:pb-0">
+    <div
+      className={
+        fullBleed
+          ? 'flex h-[100dvh] flex-col overflow-hidden bg-[#050506] text-zinc-100 pb-[calc(3.9rem+env(safe-area-inset-bottom))] lg:pb-0'
+          : 'flex min-h-screen flex-col bg-[#050506] text-zinc-100 pb-[calc(4.75rem+env(safe-area-inset-bottom))] lg:pb-0'
+      }
+    >
       {/* Sticky Navigation Wrapper */}
       <div className="sticky top-0 z-30">
         {impersonating?.active && (
@@ -482,7 +490,11 @@ export function Layout({
           swipeStateRef.current = null;
           setSwipeOffset(0);
         }}
-        className="mx-auto w-full min-w-0 max-w-7xl flex-1 px-3 py-4 sm:px-6 sm:py-6"
+        className={
+          fullBleed
+            ? 'flex w-full min-h-0 flex-1 flex-col overflow-hidden p-0'
+            : 'mx-auto w-full min-w-0 max-w-7xl flex-1 px-3 py-4 sm:px-6 sm:py-6'
+        }
       >
         <div
           key={page}
@@ -499,13 +511,13 @@ export function Layout({
                     'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease',
                 }
           }
-          className={
+          className={`${fullBleed ? 'flex min-h-0 flex-1 flex-col overflow-hidden ' : ''}${
             slideDir === 'left'
               ? 'animate-slide-from-right'
               : slideDir === 'right'
               ? 'animate-slide-from-left'
-              : undefined
-          }
+              : ''
+          }`}
         >
           {children}
         </div>
