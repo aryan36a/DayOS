@@ -23,6 +23,14 @@ services:
         value: https://dayos-cockpit.onrender.com
       - key: GOOGLE_COLAB_REDIRECT_URI
         value: https://dayos-cockpit.onrender.com/api/integrations/colab/callback
+      - key: SPOTIFY_APP_URL
+        value: https://dayos-cockpit.onrender.com
+      - key: SPOTIFY_REDIRECT_URI
+        value: https://dayos-cockpit.onrender.com/api/integrations/spotify/callback
+      - key: SPOTIFY_CLIENT_ID
+        sync: false
+      - key: SPOTIFY_CLIENT_SECRET
+        sync: false
       - key: CLASSROOM_TIME_ZONE
         value: Asia/Kolkata
       - key: TURSO_DATABASE_URL

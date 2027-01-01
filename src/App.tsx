@@ -15,6 +15,7 @@ import { AssignmentsPage } from './components/AssignmentsPage';
 import { ResourcesPage } from './components/ResourcesPage';
 import { ClassroomPage } from './components/ClassroomPage';
 import { ColabPage } from './components/ColabPage';
+import { SpotifyPage } from './components/SpotifyPage';
 import { ExamsPage } from './components/ExamsPage';
 import { SleepPage } from './components/SleepPage';
 import { TodosPage } from './components/TodosPage';
@@ -40,6 +41,7 @@ const VALID_PAGES = new Set<PageKey>([
   'resources',
   'classroom',
   'colab',
+  'spotify',
   'exams',
   'sleep',
   'todos',
@@ -53,6 +55,7 @@ const VALID_PAGES = new Set<PageKey>([
 function readInitialPageFromUrl(): PageKey {
   const qs = new URLSearchParams(window.location.search);
   if (qs.has('colab')) return 'colab';
+  if (qs.has('spotify')) return 'spotify';
   if (qs.has('classroom')) return 'classroom';
   const requested = qs.get('page') as PageKey | null;
   if (requested && VALID_PAGES.has(requested)) return requested;
@@ -62,6 +65,7 @@ function readInitialPageFromUrl(): PageKey {
 function buildPageUrl(target: PageKey): string {
   const url = new URL(window.location.href);
   url.searchParams.delete('colab');
+  url.searchParams.delete('spotify');
   url.searchParams.delete('classroom');
   if (target === 'overview') {
     url.searchParams.delete('page');
@@ -392,6 +396,8 @@ export function App() {
             onDataChanged={refreshWorkspaceOnly}
           />
         )}
+
+        {page === 'spotify' && <SpotifyPage />}
 
         {page === 'sleep' && (
           <SleepPage

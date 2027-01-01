@@ -555,6 +555,7 @@ export async function initSchema() {
   await migrateAssignmentsAndTodos();
   await migrateClassroom();
   await migrateColab();
+  await migrateSpotify();
   await migrateUsageTracking();
   await setSetting('schema_version', SCHEMA_VERSION);
 }
@@ -735,6 +736,30 @@ async function migrateColab() {
       await execSql(`ALTER TABLE colab_connections ADD COLUMN ${col} ${def};`);
     }
   }
+}
+
+async function migrateSpotify() {
+  await execSql(`
+    CREATE TABLE IF NOT EXISTS spotify_connections (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      account_id TEXT NOT NULL,
+      display_name TEXT NOT NULL DEFAULT '',
+      email TEXT NOT NULL DEFAULT '',
+      product TEXT NOT NULL DEFAULT '',
+      avatar_url TEXT NOT NULL DEFAULT '',
+      tokens_encrypted TEXT NOT NULL,
+      scopes TEXT NOT NULL,
+      connected_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS spotify_oauth_states (
+      state_hash TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      browser_hash TEXT NOT NULL,
+      verifier TEXT NOT NULL,
+      requested_scopes TEXT NOT NULL,
+      expires_at INTEGER NOT NULL
+    );
+  `);
 }
 
 async function migrateSlotInstructor() {

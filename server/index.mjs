@@ -51,6 +51,7 @@ import { computeAttendanceStats, recalcGoalProgress } from './stats.mjs';
 import { isS3Configured, s3PutObject, s3GetObject, s3DeleteObject } from './s3.mjs';
 import { createClassroomRouter } from './classroom.mjs';
 import { createColabRouter } from './colab.mjs';
+import { createSpotifyRouter } from './spotify.mjs';
 import { safeUrl } from './classroom-data.mjs';
 import {
   flushUsageTracker,
@@ -521,6 +522,11 @@ app.use('/api', (req, res, next) => {
       error: 'Google Colab access and account linking are disabled during anonymous profile access.',
     });
   }
+  if (pathOnly.startsWith('/api/integrations/spotify') && pathOnly !== '/api/integrations/spotify/status') {
+    return res.status(403).json({
+      error: 'Spotify playback and account linking are disabled during anonymous profile access.',
+    });
+  }
   if (req.impersonating?.readOnly && req.method !== 'GET' && req.method !== 'HEAD') {
     return res.status(403).json({
       error: 'Anonymous view is read-only. Enable Edit Mode in the admin bar to make changes.',
@@ -540,6 +546,7 @@ app.use('/api', (req, _res, next) => {
 });
 app.use('/api/integrations/classroom', createClassroomRouter());
 app.use('/api/integrations/colab', colabRouter);
+app.use('/api/integrations/spotify', createSpotifyRouter());
 
 // ---------------- CLIENT USAGE TRACKING ----------------
 app.post(

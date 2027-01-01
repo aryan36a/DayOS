@@ -5,6 +5,7 @@ export type PageKey =
   | 'resources'
   | 'classroom'
   | 'colab'
+  | 'spotify'
   | 'exams'
   | 'sleep'
   | 'todos'
