@@ -278,7 +278,7 @@ export function Layout({
       }
     >
       {/* Sticky Navigation Wrapper */}
-      <div className="sticky top-0 z-30">
+      <div className="sticky top-0 z-30 shrink-0">
         {impersonating?.active && (
           <div className="border-b border-amber-500/25 bg-[#120f08]/95 px-3 py-2 backdrop-blur-md sm:px-6">
             <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 text-xs">
@@ -500,7 +500,9 @@ export function Layout({
           key={page}
           onAnimationEnd={() => setSlideDir(null)}
           style={
-            swipeOffset !== 0
+            fullBleed
+              ? undefined
+              : swipeOffset !== 0
               ? {
                   transform: `translateX(${swipeOffset}px)`,
                   opacity: Math.max(0.55, 1 - Math.abs(swipeOffset) / 300),
@@ -511,13 +513,15 @@ export function Layout({
                     'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease',
                 }
           }
-          className={`${fullBleed ? 'flex min-h-0 flex-1 flex-col overflow-hidden ' : ''}${
-            slideDir === 'left'
+          className={
+            fullBleed
+              ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
+              : slideDir === 'left'
               ? 'animate-slide-from-right'
               : slideDir === 'right'
               ? 'animate-slide-from-left'
-              : ''
-          }`}
+              : undefined
+          }
         >
           {children}
         </div>

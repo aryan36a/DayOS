@@ -142,7 +142,7 @@ const TrackRow = React.memo(function TrackRow({
           )}
           {(sublabel || track.album?.name) && (
             <>
-              <span className="hidden text-zinc-600 sm:inline">·</span>
+              <span className="hidden text-zinc-600 xl:inline">·</span>
               {track.album?.id && onOpenAlbum && !sublabel ? (
                 <span
                   role="link"
@@ -158,12 +158,12 @@ const TrackRow = React.memo(function TrackRow({
                       onOpenAlbum(track.album.id);
                     }
                   }}
-                  className="hidden truncate text-zinc-500 hover:text-zinc-200 hover:underline sm:inline"
+                  className="hidden truncate text-zinc-500 hover:text-zinc-200 hover:underline xl:inline"
                 >
                   {track.album.name}
                 </span>
               ) : (
-                <span className="hidden truncate text-zinc-500 sm:inline">
+                <span className="hidden truncate text-zinc-500 xl:inline">
                   {sublabel || track.album.name}
                 </span>
               )}

@@ -1035,12 +1035,12 @@ export function SpotifyPage() {
     <div
       className={
         tabletMode
-          ? 'fixed inset-0 z-40 grid h-[100dvh] w-screen grid-cols-1 overflow-hidden bg-[#060608] text-zinc-100 lg:grid-cols-[204px_minmax(0,1fr)_320px] xl:grid-cols-[232px_minmax(0,1fr)_370px] 2xl:grid-cols-[248px_minmax(0,1fr)_410px]'
-          : 'grid h-full min-h-0 w-full grid-cols-1 overflow-hidden bg-[#060608] text-zinc-100 lg:grid-cols-[204px_minmax(0,1fr)_320px] xl:grid-cols-[232px_minmax(0,1fr)_370px] 2xl:grid-cols-[248px_minmax(0,1fr)_410px]'
+          ? 'fixed inset-0 z-[45] grid h-[100dvh] w-screen grid-cols-1 grid-rows-[minmax(0,1fr)] overflow-hidden bg-[#060608] text-zinc-100 lg:grid-cols-[204px_minmax(0,1fr)_320px] xl:grid-cols-[232px_minmax(0,1fr)_370px] 2xl:grid-cols-[248px_minmax(0,1fr)_410px]'
+          : 'grid h-full min-h-0 w-full grid-cols-1 grid-rows-[minmax(0,1fr)] overflow-hidden bg-[#060608] text-zinc-100 lg:grid-cols-[204px_minmax(0,1fr)_320px] xl:grid-cols-[232px_minmax(0,1fr)_370px] 2xl:grid-cols-[248px_minmax(0,1fr)_410px]'
       }
     >
       {/* COLUMN 1: Sleek borderless sidebar */}
-      <aside className="hidden min-h-0 flex-col border-r border-white/[0.07] bg-[#060608] lg:flex">
+      <aside className="hidden h-full min-h-0 flex-col overflow-hidden border-r border-white/[0.07] bg-[#060608] lg:flex">
         <div className="shrink-0 space-y-0.5 p-3">
           {navItems.map((item) => {
             const Icon = item.icon;
@@ -1124,7 +1124,7 @@ export function SpotifyPage() {
       </aside>
 
       {/* COLUMN 2: Locked center stage with slim single top bar */}
-      <div className="flex min-h-0 flex-col bg-[#0b0b0e]">
+      <div className="flex h-full min-h-0 flex-col overflow-hidden bg-[#0b0b0e]">
         {/* Slim integrated top bar */}
         <div className="flex shrink-0 items-center gap-2 border-b border-white/[0.07] px-3 py-2.5 sm:px-5">
           <div className="relative min-w-0 flex-1">
@@ -1252,7 +1252,7 @@ export function SpotifyPage() {
                   No playlists yet. Create one or search for songs above!
                 </div>
               ) : (
-                <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5">
+                <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
                   {playlists.map((pl) => (
                     <div key={pl.id} className="group flex flex-col gap-2">
                       <div className="relative aspect-square w-full overflow-hidden rounded-xl bg-[#16161c]">
@@ -1522,7 +1522,7 @@ export function SpotifyPage() {
               {artistAlbums.length > 0 && (
                 <section className="space-y-2">
                   <h3 className="text-sm font-semibold text-zinc-200">Albums</h3>
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
                     {artistAlbums.map((al) => (
                       <button
                         key={al.id}
@@ -1628,7 +1628,7 @@ export function SpotifyPage() {
                   {(searchFilter === 'all' || searchFilter === 'artist') && searchResults.artists.length > 0 && (
                     <section className="space-y-2">
                       <h3 className="text-sm font-semibold text-zinc-200">Artists</h3>
-                      <div className="grid grid-cols-3 gap-3 sm:grid-cols-5">
+                      <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
                         {searchResults.artists.map((ar) => (
                           <button
                             key={ar.id}
@@ -1653,7 +1653,7 @@ export function SpotifyPage() {
                   {(searchFilter === 'all' || searchFilter === 'album') && searchResults.albums.length > 0 && (
                     <section className="space-y-2">
                       <h3 className="text-sm font-semibold text-zinc-200">Albums</h3>
-                      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
                         {searchResults.albums.map((al) => (
                           <button key={al.id} type="button" onClick={() => void openAlbum(al.id)} className="text-left">
                             <div className="aspect-square overflow-hidden rounded-xl bg-[#16161c]">
@@ -1674,7 +1674,7 @@ export function SpotifyPage() {
                   {(searchFilter === 'all' || searchFilter === 'playlist') && searchResults.playlists.length > 0 && (
                     <section className="space-y-2">
                       <h3 className="text-sm font-semibold text-zinc-200">Playlists</h3>
-                      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
                         {searchResults.playlists.map((pl) => (
                           <div key={pl.id} className="space-y-1.5">
                             <div className="relative aspect-square overflow-hidden rounded-xl bg-[#16161c]">
@@ -1901,7 +1901,7 @@ export function SpotifyPage() {
       </div>
 
       {/* COLUMN 3: Persistent Hero Now-Playing Console (17" tablet / desktop) */}
-      <div className="hidden min-h-0 border-l border-white/[0.07] lg:block">
+      <div className="hidden h-full min-h-0 overflow-hidden border-l border-white/[0.07] lg:block">
         <PlayerDeck
           playback={playback}
           isLiked={isCurrentLiked}
@@ -1928,7 +1928,11 @@ export function SpotifyPage() {
       </div>
 
       {/* MOBILE / PORTRAIT MINI PLAYER */}
-      <div className="fixed inset-x-2 bottom-[calc(4.15rem+env(safe-area-inset-bottom))] z-30 flex items-center gap-3 rounded-2xl border border-white/[0.1] bg-[#0e0e13] px-3 py-2 shadow-xl lg:hidden">
+      <div
+        className={`fixed inset-x-2 z-[46] flex items-center gap-3 rounded-2xl border border-white/[0.1] bg-[#0e0e13] px-3 py-2 shadow-xl lg:hidden ${
+          tabletMode ? 'bottom-3' : 'bottom-[calc(4.15rem+env(safe-area-inset-bottom))]'
+        }`}
+      >
         <button
           type="button"
           onClick={() => setMobileDeckOpen(true)}

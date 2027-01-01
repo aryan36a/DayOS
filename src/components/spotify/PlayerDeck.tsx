@@ -167,7 +167,7 @@ export const PlayerDeck = React.memo(function PlayerDeck({
   return (
     <section
       aria-label="Now Playing"
-      className="flex h-full min-h-0 flex-col bg-[#08080b] px-5 py-4"
+      className="flex h-full min-h-0 flex-col overflow-hidden bg-[#08080b] px-4 py-3 sm:px-5 sm:py-4"
     >
       {compactHeader}
 
@@ -206,29 +206,27 @@ export const PlayerDeck = React.memo(function PlayerDeck({
       </div>
 
       {/* Hero Artwork (auto-fits available viewport height with zero overflow!) */}
-      <div className="flex min-h-0 flex-1 items-center justify-center py-2">
-        <div className="aspect-square max-h-full w-full max-w-[340px] overflow-hidden rounded-2xl bg-[#121218]">
-          {coverUrl ? (
-            <img
-              src={coverUrl}
-              alt={track?.album?.name || title}
-              loading="eager"
-              decoding="async"
-              className="h-full w-full object-cover"
-            />
-          ) : (
-            <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-zinc-600">
-              <Music2 className="h-14 w-14 opacity-50" />
-              <span className="font-mono text-[11px] uppercase tracking-widest opacity-60">
-                Spotify
-              </span>
-            </div>
-          )}
-        </div>
+      <div className="flex min-h-[120px] flex-1 items-center justify-center overflow-hidden py-1.5">
+        {coverUrl ? (
+          <img
+            src={coverUrl}
+            alt={track?.album?.name || title}
+            loading="eager"
+            decoding="async"
+            className="aspect-square max-h-full max-w-full rounded-2xl bg-[#121218] object-cover"
+          />
+        ) : (
+          <div className="flex aspect-square h-full max-h-[260px] max-w-full flex-col items-center justify-center gap-2 rounded-2xl bg-[#121218] text-zinc-600">
+            <Music2 className="h-14 w-14 opacity-50" />
+            <span className="font-mono text-[11px] uppercase tracking-widest opacity-60">
+              Spotify
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Bottom Controls Cluster (always pinned cleanly inside frame) */}
-      <div className="shrink-0 space-y-4 pt-3">
+      <div className="shrink-0 space-y-2.5 pt-2 xl:space-y-3.5 xl:pt-3">
         {/* Track Info + Like / Add */}
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0 flex-1">
@@ -355,7 +353,7 @@ export const PlayerDeck = React.memo(function PlayerDeck({
             onClick={onTogglePlay}
             disabled={busyAction === 'play' || busyAction === 'pause'}
             aria-label={isPlaying ? 'Pause' : 'Play'}
-            className="flex h-16 w-16 items-center justify-center rounded-full bg-white text-black transition-transform hover:scale-[1.03] active:scale-95 disabled:opacity-60"
+            className="flex h-14 w-14 items-center justify-center rounded-full bg-white text-black transition-transform hover:scale-[1.03] active:scale-95 disabled:opacity-60 xl:h-16 xl:w-16"
           >
             {busyAction === 'play' || busyAction === 'pause' ? (
               <Loader2 className="h-7 w-7 animate-spin" />
