@@ -1035,12 +1035,12 @@ export function SpotifyPage() {
     <div
       className={
         tabletMode
-          ? 'fixed inset-0 z-40 grid h-[100dvh] w-screen grid-cols-1 overflow-hidden bg-[#060608] text-zinc-100 xl:grid-cols-[232px_minmax(0,1fr)_370px] 2xl:grid-cols-[248px_minmax(0,1fr)_410px]'
-          : 'grid h-full min-h-0 w-full grid-cols-1 overflow-hidden bg-[#060608] text-zinc-100 xl:grid-cols-[232px_minmax(0,1fr)_370px] 2xl:grid-cols-[248px_minmax(0,1fr)_410px]'
+          ? 'fixed inset-0 z-40 grid h-[100dvh] w-screen grid-cols-1 overflow-hidden bg-[#060608] text-zinc-100 lg:grid-cols-[204px_minmax(0,1fr)_320px] xl:grid-cols-[232px_minmax(0,1fr)_370px] 2xl:grid-cols-[248px_minmax(0,1fr)_410px]'
+          : 'grid h-full min-h-0 w-full grid-cols-1 overflow-hidden bg-[#060608] text-zinc-100 lg:grid-cols-[204px_minmax(0,1fr)_320px] xl:grid-cols-[232px_minmax(0,1fr)_370px] 2xl:grid-cols-[248px_minmax(0,1fr)_410px]'
       }
     >
       {/* COLUMN 1: Sleek borderless sidebar */}
-      <aside className="hidden min-h-0 flex-col border-r border-white/[0.07] bg-[#060608] xl:flex">
+      <aside className="hidden min-h-0 flex-col border-r border-white/[0.07] bg-[#060608] lg:flex">
         <div className="shrink-0 space-y-0.5 p-3">
           {navItems.map((item) => {
             const Icon = item.icon;
@@ -1181,7 +1181,7 @@ export function SpotifyPage() {
         </div>
 
         {/* Mobile / Portrait Tab Strip */}
-        <div className="no-scrollbar flex shrink-0 items-center gap-1 overflow-x-auto border-b border-white/[0.06] px-3 py-2 xl:hidden">
+        <div className="no-scrollbar flex shrink-0 items-center gap-1 overflow-x-auto border-b border-white/[0.06] px-3 py-2 lg:hidden">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = view === item.key;
@@ -1217,7 +1217,7 @@ export function SpotifyPage() {
         )}
 
         {/* Inner scrollable viewport (ONLY this region scrolls, never the page) */}
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 pb-24 sm:px-6 xl:pb-5">
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 pb-24 sm:px-6 lg:pb-5">
           {/* PLAYLISTS GRID */}
           {view === 'playlists' && (
             <div className="space-y-4">
@@ -1901,7 +1901,7 @@ export function SpotifyPage() {
       </div>
 
       {/* COLUMN 3: Persistent Hero Now-Playing Console (17" tablet / desktop) */}
-      <div className="hidden min-h-0 border-l border-white/[0.07] xl:block">
+      <div className="hidden min-h-0 border-l border-white/[0.07] lg:block">
         <PlayerDeck
           playback={playback}
           isLiked={isCurrentLiked}
@@ -1928,7 +1928,7 @@ export function SpotifyPage() {
       </div>
 
       {/* MOBILE / PORTRAIT MINI PLAYER */}
-      <div className="fixed inset-x-2 bottom-[calc(4.15rem+env(safe-area-inset-bottom))] z-30 flex items-center gap-3 rounded-2xl border border-white/[0.1] bg-[#0e0e13] px-3 py-2 shadow-xl lg:bottom-3 xl:hidden">
+      <div className="fixed inset-x-2 bottom-[calc(4.15rem+env(safe-area-inset-bottom))] z-30 flex items-center gap-3 rounded-2xl border border-white/[0.1] bg-[#0e0e13] px-3 py-2 shadow-xl lg:hidden">
         <button
           type="button"
           onClick={() => setMobileDeckOpen(true)}
@@ -1971,7 +1971,7 @@ export function SpotifyPage() {
 
       {/* MOBILE / PORTRAIT FULL NOW PLAYING */}
       {mobileDeckOpen && (
-        <div className="fixed inset-0 z-50 bg-[#08080b] xl:hidden">
+        <div className="fixed inset-0 z-50 bg-[#08080b] lg:hidden">
           <PlayerDeck
             playback={playback}
             isLiked={isCurrentLiked}
@@ -2029,7 +2029,7 @@ export function SpotifyPage() {
       )}
 
       {toast && (
-        <div className="pointer-events-none fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full border border-[#1DB954]/35 bg-[#0e1510] px-4 py-2 text-xs font-medium text-[#d8f8e3] xl:bottom-5">
+        <div className="pointer-events-none fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full border border-[#1DB954]/35 bg-[#0e1510] px-4 py-2 text-xs font-medium text-[#d8f8e3] lg:bottom-5">
           {toast}
         </div>
       )}

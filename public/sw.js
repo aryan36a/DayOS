@@ -1,4 +1,4 @@
-const CACHE_NAME = 'dayos-shell-v2';
+const CACHE_NAME = 'dayos-shell-v3';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -28,16 +28,24 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first for HTML navigations so deploys are picked up immediately
-  if (request.mode === 'navigate') {
+  // Network-first for HTML navigations & manifest so deploys and orientation changes apply immediately
+  if (request.mode === 'navigate' || url.pathname.endsWith('.webmanifest')) {
     event.respondWith(
-      fetch(request).catch(() => caches.match('/'))
+      fetch(request)
+        .then((res) => {
+          if (res.ok && url.pathname.endsWith('.webmanifest')) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          }
+          return res;
+        })
+        .catch(() => caches.match(request).then((c) => c || caches.match('/')))
     );
     return;
   }
 
   // Cache-first for hashed static assets & icons
-  if (url.pathname.startsWith('/assets/') || url.pathname.endsWith('.png') || url.pathname.endsWith('.webmanifest')) {
+  if (url.pathname.startsWith('/assets/') || url.pathname.endsWith('.png')) {
     event.respondWith(
       caches.match(request).then(
         (cached) =>
