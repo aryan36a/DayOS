@@ -7,6 +7,9 @@ interface ModalProps {
   title: string;
   subtitle?: string;
   maxWidth?: string;
+  fullscreen?: boolean;
+  onExitFullscreen?: () => void;
+  contentRef?: React.Ref<HTMLDivElement>;
   children: React.ReactNode;
 }
 
@@ -16,45 +19,63 @@ export function Modal({
   title,
   subtitle,
   maxWidth = 'max-w-lg',
+  fullscreen = false,
+  onExitFullscreen,
+  contentRef,
   children,
 }: ModalProps) {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (fullscreen && onExitFullscreen) {
+          onExitFullscreen();
+        } else {
+          onClose();
+        }
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open, onClose, fullscreen, onExitFullscreen]);
 
   const touchRef = useRef<{ x: number; y: number } | null>(null);
   const [dragY, setDragY] = useState(0);
 
   useEffect(() => {
-    if (!open) setDragY(0);
-  }, [open]);
+    if (!open || fullscreen) setDragY(0);
+  }, [open, fullscreen]);
 
   if (!open) return null;
 
   return (
     <div
-      className="animate-fade-in fixed inset-0 z-50 flex items-end justify-center bg-black/80 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+      className={`animate-fade-in fixed inset-0 z-50 flex justify-center bg-black/80 backdrop-blur-sm ${
+        fullscreen ? 'items-stretch p-0' : 'items-end p-0 sm:items-center sm:p-4'
+      }`}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div
+        ref={contentRef}
         style={
-          dragY > 0
+          !fullscreen && dragY > 0
             ? { transform: `translateY(${dragY}px)`, transition: 'none' }
             : { transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)' }
         }
-        className={`animate-sheet-up w-full ${maxWidth} flex max-h-[92dvh] flex-col overscroll-y-contain rounded-t-2xl border border-white/[0.1] bg-[#0b0b0e] shadow-2xl sm:max-h-[90vh] sm:rounded-xl`}
+        className={
+          fullscreen
+            ? 'flex h-[100dvh] w-screen max-w-none flex-col bg-[#0b0b0e] shadow-2xl'
+            : `animate-sheet-up w-full ${maxWidth} flex max-h-[92dvh] flex-col overscroll-y-contain rounded-t-2xl border border-white/[0.1] bg-[#0b0b0e] shadow-2xl sm:max-h-[90vh] sm:rounded-xl`
+        }
       >
         <div
-          className="border-b border-white/[0.08] px-4 pt-2 pb-3.5 sm:px-5 sm:py-4"
+          className={`border-b border-white/[0.08] ${
+            fullscreen ? 'shrink-0 px-4 py-2.5' : 'px-4 pt-2 pb-3.5 sm:px-5 sm:py-4'
+          }`}
           onTouchStart={(e) => {
-            if (window.innerWidth < 640 && e.touches.length === 1) {
+            if (!fullscreen && window.innerWidth < 640 && e.touches.length === 1) {
               touchRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
             }
           }}
@@ -86,22 +107,28 @@ export function Modal({
             setDragY(0);
           }}
         >
-          <div className="mx-auto mb-2 h-1 w-9 rounded-full bg-white/25 sm:hidden" />
+          {!fullscreen && <div className="mx-auto mb-2 h-1 w-9 rounded-full bg-white/25 sm:hidden" />}
           <div className="flex items-start justify-between gap-4">
-            <div>
-              <h3 className="text-sm font-semibold tracking-tight text-zinc-100">{title}</h3>
-              {subtitle && <p className="mt-0.5 text-xs text-zinc-400">{subtitle}</p>}
+            <div className="min-w-0">
+              <h3 className="truncate text-sm font-semibold tracking-tight text-zinc-100">{title}</h3>
+              {subtitle && <p className="mt-0.5 truncate text-xs text-zinc-400">{subtitle}</p>}
             </div>
             <button
               onClick={onClose}
-              className="rounded-lg p-1.5 text-zinc-500 transition hover:bg-white/[0.06] hover:text-zinc-200"
+              className="shrink-0 rounded-lg p-1.5 text-zinc-500 transition hover:bg-white/[0.06] hover:text-zinc-200"
               aria-label="Close modal"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
-        <div className="overflow-y-auto px-4 py-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:px-5 sm:pb-4">
+        <div
+          className={
+            fullscreen
+              ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
+              : 'overflow-y-auto px-4 py-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:px-5 sm:pb-4'
+          }
+        >
           {children}
         </div>
       </div>

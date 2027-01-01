@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Download,
   ExternalLink,
@@ -7,6 +7,8 @@ import {
   File as FileIcon,
   FileImage,
   FileText,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import { Modal } from './Modal';
 import { NotebookWorkspace } from './NotebookWorkspace';
@@ -75,6 +77,57 @@ export function FilePreviewModal({ file, onClose, onFileUpdated }: FilePreviewMo
   const [notebookDoc, setNotebookDoc] = useState<NotebookDocument | null>(null);
   const [notebookError, setNotebookError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const modalRef = useRef<HTMLDivElement>(null);
+  const usedNativeFullscreenRef = useRef(false);
+
+  const exitFullscreen = useCallback(() => {
+    setIsFullscreen(false);
+    if (document.fullscreenElement && document.fullscreenElement === modalRef.current) {
+      document.exitFullscreen().catch(() => {});
+    }
+    usedNativeFullscreenRef.current = false;
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    if (isFullscreen) {
+      exitFullscreen();
+      return;
+    }
+    setIsFullscreen(true);
+    const el = modalRef.current;
+    if (el && typeof el.requestFullscreen === 'function') {
+      el.requestFullscreen()
+        .then(() => {
+          usedNativeFullscreenRef.current = true;
+        })
+        .catch(() => {
+          usedNativeFullscreenRef.current = false;
+        });
+    }
+  }, [exitFullscreen, isFullscreen]);
+
+  const handleClose = useCallback(() => {
+    exitFullscreen();
+    onClose();
+  }, [exitFullscreen, onClose]);
+
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      if (!document.fullscreenElement && usedNativeFullscreenRef.current) {
+        usedNativeFullscreenRef.current = false;
+        setIsFullscreen(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, []);
+
+  useEffect(() => {
+    if (!file || !isPdfFile(file)) {
+      exitFullscreen();
+    }
+  }, [exitFullscreen, file]);
 
   useEffect(() => {
     if (!file) {
@@ -137,10 +190,12 @@ export function FilePreviewModal({ file, onClose, onFileUpdated }: FilePreviewMo
     };
   }, [file]);
 
+  const pdfFullscreen = Boolean(file && isPdfFile(file) && isFullscreen);
+
   return (
     <Modal
       open={Boolean(file)}
-      onClose={onClose}
+      onClose={handleClose}
       title={file?.original_name || 'File Preview'}
       subtitle={
         file
@@ -150,10 +205,17 @@ export function FilePreviewModal({ file, onClose, onFileUpdated }: FilePreviewMo
           : ''
       }
       maxWidth={file && isNotebookFile(file) ? 'max-w-6xl' : 'max-w-5xl'}
+      fullscreen={pdfFullscreen}
+      onExitFullscreen={exitFullscreen}
+      contentRef={modalRef}
     >
       {file && (
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className={pdfFullscreen ? 'flex min-h-0 flex-1 flex-col' : 'space-y-3'}>
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 ${
+              pdfFullscreen ? 'shrink-0 border-b border-white/[0.08] px-4 py-2' : ''
+            }`}
+          >
             <span
               className={`rounded border px-2 py-0.5 text-[11px] ${
                 FILE_KIND_META[file.kind].badge
@@ -161,26 +223,58 @@ export function FilePreviewModal({ file, onClose, onFileUpdated }: FilePreviewMo
             >
               {FILE_KIND_META[file.kind].label}
             </span>
-            {file.source_url && (
-              <a href={file.source_url} target="_blank" rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 text-xs text-sky-300 hover:underline">
-                <ExternalLink className="h-3.5 w-3.5" /> Open original
+            <div className="flex flex-wrap items-center gap-2">
+              {file.source_url && (
+                <a
+                  href={file.source_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-xs text-sky-300 hover:underline"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" /> Open original
+                </a>
+              )}
+              {isPdfFile(file) && (
+                <button
+                  type="button"
+                  onClick={toggleFullscreen}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.06] px-3 py-1.5 text-xs font-medium text-zinc-100 transition hover:bg-white/[0.12]"
+                  title={isFullscreen ? 'Exit fullscreen' : 'View PDF in fullscreen'}
+                  aria-label={isFullscreen ? 'Exit fullscreen' : 'View PDF in fullscreen'}
+                >
+                  {isFullscreen ? (
+                    <>
+                      <Minimize2 className="h-3.5 w-3.5" />
+                      Exit Fullscreen
+                    </>
+                  ) : (
+                    <>
+                      <Maximize2 className="h-3.5 w-3.5" />
+                      Fullscreen
+                    </>
+                  )}
+                </button>
+              )}
+              <a
+                href={`/api/files/${file.id}/content?download=1`}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Download File
               </a>
-            )}
-            <a
-              href={`/api/files/${file.id}/content?download=1`}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white"
-            >
-              <Download className="h-3.5 w-3.5" />
-              Download File
-            </a>
+            </div>
           </div>
 
           {isPdfFile(file) ? (
             <iframe
               src={`/api/files/${file.id}/content`}
               title={file.original_name}
-              className="h-[72vh] w-full rounded-lg border border-white/[0.08] bg-black"
+              allowFullScreen
+              className={
+                pdfFullscreen
+                  ? 'min-h-0 w-full flex-1 border-0 bg-black'
+                  : 'h-[72vh] w-full rounded-lg border border-white/[0.08] bg-black'
+              }
             />
           ) : isNotebookFile(file) ? (
             loading ? (
