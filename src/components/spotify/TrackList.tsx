@@ -54,7 +54,7 @@ const TrackRow = React.memo(function TrackRow({
 
   return (
     <div
-      className={`group flex min-h-[58px] items-center gap-3 border-b border-white/[0.04] px-2 py-2 transition-colors sm:px-3 ${
+      className={`group flex min-h-[56px] items-center gap-2 border-b border-white/[0.04] px-1.5 py-2 transition-colors sm:min-h-[58px] sm:gap-3 sm:px-3 ${
         isCurrent ? 'bg-[#1DB954]/[0.07]' : 'hover:bg-white/[0.04]'
       }`}
     >
@@ -184,7 +184,7 @@ const TrackRow = React.memo(function TrackRow({
           type="button"
           onClick={() => onToggleLike(track, !isLiked)}
           aria-label={isLiked ? `Unlike ${track.name}` : `Like ${track.name}`}
-          className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors active:scale-95 ${
+          className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors active:scale-95 sm:h-9 sm:w-9 ${
             isLiked
               ? 'text-[#1DB954] hover:bg-[#1DB954]/10'
               : 'text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200'
@@ -197,7 +197,7 @@ const TrackRow = React.memo(function TrackRow({
           type="button"
           onClick={() => onAddToQueue(track)}
           aria-label={`Add ${track.name} to queue`}
-          className="flex h-9 w-9 items-center justify-center rounded-full text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200 active:scale-95"
+          className="flex h-8 w-8 items-center justify-center rounded-full text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200 active:scale-95 sm:h-9 sm:w-9"
         >
           <ListPlus className="h-4 w-4" />
         </button>
@@ -216,7 +216,7 @@ const TrackRow = React.memo(function TrackRow({
             type="button"
             onClick={() => onRemove(track)}
             aria-label={`Remove ${track.name} from playlist`}
-            className="flex h-9 w-9 items-center justify-center rounded-full text-zinc-500 transition-colors hover:bg-rose-500/15 hover:text-rose-300 active:scale-95"
+            className="flex h-8 w-8 items-center justify-center rounded-full text-zinc-500 transition-colors hover:bg-rose-500/15 hover:text-rose-300 active:scale-95 sm:h-9 sm:w-9"
           >
             <Trash2 className="h-4 w-4" />
           </button>
